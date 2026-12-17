@@ -1,0 +1,37 @@
+# build context: keep only what the image build needs (package manifests, source, configs)
+.git/
+node_modules/
+.next/
+out/
+build/
+*.tsbuildinfo
+next-env.d.ts
+coverage/
+playwright-report/
+test-results/
+
+# dados locais do Studio (catálogo, blobs, exportações, backups) — nunca embutir na imagem
+data/
+*.sqlite
+*.sqlite-wal
+*.sqlite-shm
+
+# segredos e ambiente
+.env
+.env.*
+!.env.example
+
+# Python: a venv é provisionada dentro da imagem pelo python:setup
+python/.venv/
+__pycache__/
+.pytest_cache/
+.coverage
+.coverage.*
+*.pyc
+
+# ferramentas e relatórios locais
+.claude/
+.taste-skill/
+*.log
+reports/
+plan/

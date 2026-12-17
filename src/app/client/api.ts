@@ -1,6 +1,6 @@
 "use client";
 
-import { isLocalized, type Locale, type TextValue } from "@/i18n/locales";
+import { isLocalized, type Locale, type TextValue, tx } from "@/i18n/locales";
 
 /** Cliente das rotas `/api/v1` com erros estruturados `{code, message, details}`. */
 
@@ -29,8 +29,35 @@ export async function apiFetch<T>(path: string, init: RequestInit & { json?: unk
   return body as T;
 }
 
+/**
+ * Modo inseguro (`NEXT_PUBLIC_PIXEL_STUDIO_INSECURE_MODE=1`): gera UUID v4 via
+ * `crypto.getRandomValues` quando `crypto.randomUUID` não existe — contexto
+ * seguro só tem `randomUUID` (https ou localhost), e o Studio é acessado por
+ * http na rede local. Desligado, exige contexto seguro. Variante NEXT_PUBLIC_
+ * porque o valor é embutido no bundle do navegador na compilação.
+ */
+function insecureMode(): boolean {
+  return process.env.NEXT_PUBLIC_PIXEL_STUDIO_INSECURE_MODE === "1";
+}
+
+function uuid(): string {
+  if (typeof crypto.randomUUID === "function") return crypto.randomUUID();
+  if (!insecureMode()) {
+    const message = tx(
+      "crypto.randomUUID só existe em contexto seguro (https ou localhost); defina NEXT_PUBLIC_PIXEL_STUDIO_INSECURE_MODE=1 na compilação para acessar por http na rede local",
+      "crypto.randomUUID only exists in a secure context (https or localhost); set NEXT_PUBLIC_PIXEL_STUDIO_INSECURE_MODE=1 at build time to access over http on the local network",
+    );
+    throw Object.assign(new Error(message["pt-BR"]), { messages: message });
+  }
+  const bytes = crypto.getRandomValues(new Uint8Array(16));
+  bytes[6] = (bytes[6]! & 0x0f) | 0x40; // versão 4
+  bytes[8] = (bytes[8]! & 0x3f) | 0x80; // variante RFC 4122
+  const hex = Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
+}
+
 export function newKey(prefix: string): string {
-  return `${prefix}:${crypto.randomUUID()}`;
+  return `${prefix}:${uuid()}`;
 }
 
 export function formatBytes(n: number, locale: Locale): string {

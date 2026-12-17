@@ -2,7 +2,7 @@
 
 <p align="center">
   <strong>Open-source AI pixel art studio for game developers.</strong><br>
-  Generate, edit, animate and export game-ready <b>sprites</b>, <b>item icons</b>, <b>sprite sheets</b>, <b>seamless textures</b>, <b>autotile tilesets</b>, <b>tile maps</b> and <b>game UI</b> with exact pixel-grid control. Works with any image model (GPT Image, Gemini, Seedream, FLUX and Qwen via OpenRouter), OpenAI Images, or your local <b>Codex CLI</b> on a ChatGPT plan, with no API key.
+  Generate, edit, animate and export game-ready <b>sprites</b>, <b>item icons</b>, <b>sprite sheets</b>, <b>seamless textures</b>, <b>autotile tilesets</b>, <b>tile maps</b> and <b>game UI</b> with exact pixel-grid control. Works with any image model (GPT Image, Gemini, Seedream, FLUX and Qwen via OpenRouter), OpenAI Images, your local <b>Codex CLI</b> on a ChatGPT plan, or your own <b>local inference server</b> (any OpenAI-compatible endpoint), with no API key.
 </p>
 
 <p align="center">
@@ -182,7 +182,7 @@ python/.venv/bin/python -I scripts/showcase-codex.py <date>
 - **Ordered image references**, each with a role (identity, palette, style, pose...) and its own instruction.
 - **Plan preview before any charge:** compiled prompt, provider, required capabilities and cost estimate. Budget caps block over-limit requests.
 - **Idempotent, resumable jobs:** a double click never charges twice, and a crashed worker resumes by polling the provider instead of resubmitting.
-- **Provider profiles with honest capabilities:** OpenRouter (any image model), OpenAI Images and the local Codex CLI. A capability counts as "tested" only after a real run.
+- **Provider profiles with honest capabilities:** OpenRouter (any image model), OpenAI Images, the local Codex CLI and your own local inference server (OpenAI-compatible). A capability counts as "tested" only after a real run.
 
 ### Pixel-perfect post-processing (Python + Pillow)
 - **Pixel grid detection ("unzoom"):** recovers art drawn on fractional cells at its native resolution.
@@ -304,7 +304,7 @@ npm run python:setup -- --locked --python 3.14
 npm run dev
 ```
 
-`npm run dev` applies the SQLite migrations and starts both the web app and the generation worker. Open [http://127.0.0.1:3000](http://127.0.0.1:3000). The **Simulated** model is available without an API key for a first, text-only generation. Press `Ctrl+C` to stop both processes.
+`npm run dev` applies the SQLite migrations and starts both the web app and the generation worker. Open [http://127.0.0.1:3000](http://127.0.0.1:3000). The **Simulated** model is available without an API key for a first, text-only generation, and the **Local inference** profile is seeded automatically for your own OpenAI-compatible server. Press `Ctrl+C` to stop both processes.
 
 - **Port in use:** run `PORT=3001 npm run dev` and open [http://127.0.0.1:3001](http://127.0.0.1:3001).
 - **Check the install:** `/api/v1/health` should report `python.ok: true`, `worker.online: true`, and the latest SQLite schema.
@@ -340,6 +340,23 @@ Each image is one headless `codex exec` turn with these properties:
 - the PNG is read byte for byte from the folder Codex creates for that session.
 
 The cost is counted in **generations** of your plan quota, not dollars.
+
+### Use your own local inference server
+
+Any OpenAI-compatible image server on your network works as a first-class provider, with no API key and no usage cost. `npm run dev` seeds a **Local inference** profile automatically (transport **Local inference (OpenAI-compatible)**, default endpoint `http://192.168.0.30:8099/v1`, default model `MiniMax-H3-Image`); the free check in Settings verifies the server and lists its models without generating anything.
+
+- **Endpoint and model:** edit the profile in Settings, or set `PIXEL_STUDIO_LOCAL_INFERENCE_BASE_URL` and `PIXEL_STUDIO_LOCAL_INFERENCE_MODEL` in `.env` before the first `npm run dev`. If your server expects a bearer key, set `PIXEL_STUDIO_LOCAL_INFERENCE_SECRET_REF` to the **name** of the environment variable that holds it (for example `LOCAL_FLUX_API_KEY`).
+- **What it supports:** text-to-image (`/v1/images/generations`) and reference-guided generation, animation sheets, textures, tilesets, scenes, UI kits and candidate-mode inpainting (`/v1/chat/completions` with multimodal image blocks). Inference steps and guidance are omitted unless you set `steps`/`guidanceScale` in the profile, so each server keeps its own defaults.
+- **Private network only:** plain `http` base URLs are accepted for loopback always (a server on the same computer), and for private LAN addresses (RFC 1918, IPv6 ULA, `.local` names) only with **server insecure mode** (`PIXEL_STUDIO_INSECURE_MODE=1`, a runtime env var) — LAN traffic is unencrypted, so the flag makes that tradeoff explicit. Anything else must use `https` (a self-signed certificate works via `NODE_EXTRA_CA_CERTS`).
+- **Cost estimate:** the server reports no billing; set `pricePerImage` in the profile (for example `0`) to make plans show a known cost.
+
+### Run in Docker
+
+`docker compose up --build` starts three services on one shared data volume: a one-shot `migrate` (applies SQLite migrations and seeds provider profiles, including **Local inference**), the `web` app on port **3003**, and the generation `worker` that processes the queue. The banner "Worker unavailable" means the `worker` service is not running; check `docker compose logs worker`.
+
+By default compose enables insecure mode on **both sides**: the client (`NEXT_PUBLIC_PIXEL_STUDIO_INSECURE_MODE=1`, inlined into the browser bundle at **build** time, because plain `http://<lan-ip>:3003` is not a "secure context" and the browser hides `crypto.randomUUID` there, which plan submission needs) and the server (`PIXEL_STUDIO_INSECURE_MODE=1`, runtime, which allows the Studio to call the inference server over plain `http` on the private LAN). Set either to `0` (`docker compose build --build-arg NEXT_PUBLIC_PIXEL_STUDIO_INSECURE_MODE=0`, or `PIXEL_STUDIO_INSECURE_MODE=0` in `.env`) to require `https`/`localhost` on that side.
+
+A plain `docker run` of the image (no compose) also works: it migrates, seeds profiles, starts the worker in the background and the web server on port 3000.
 
 ## Agent skill
 
@@ -436,7 +453,7 @@ flowchart LR
   API --> DB[(SQLite<br/>catalog · jobs · revisions)]
   API --> Blobs[(Content-addressed<br/>blob store)]
   Worker[Worker<br/>lease · heartbeat · fencing] --> DB
-  Worker --> Providers{{Provider adapters<br/>OpenRouter · OpenAI · Codex CLI · Simulated}}
+  Worker --> Providers{{Provider adapters<br/>OpenRouter · OpenAI · Codex CLI · Local inference · Simulated}}
   Worker --> Py[Python pipeline<br/>Pillow · JSON over stdio]
   Py --> Blobs
   API --> Export[Portable ZIP<br/>manifest v1 + JSON Schemas]
@@ -454,6 +471,7 @@ flowchart LR
 | **OpenRouter** (any image model) | ✅ | ✅ | via candidate + composite | via sprite sheet + pose guide | Benchmarked: GPT Image, Gemini, Seedream, FLUX, Qwen, MAI |
 | **OpenAI Images** | ✅ | ✅ | ✅ (alpha mask) | — | contract-tested |
 | **Codex CLI** (local, `codex login`) | ✅ | ✅ up to 5 | via candidate + composite | via sprite sheet + pose guide | uses your ChatGPT plan, no API key in the Studio; one headless `codex exec` turn per image in a read-only sandbox |
+| **Local inference** (OpenAI-compatible server on your LAN) | ✅ | ✅ up to 4 | via candidate + composite | via sprite sheet + pose guide | your own server, no API key and no billing; seeded by `npm run dev` |
 | **Simulated** | ✅ | ✅ | ✅ | ✅ | offline and free, for development and demos |
 
 Benchmarks, costs and per-task recommendations are in **[MODELS.md](MODELS.md)**.
@@ -541,11 +559,12 @@ Design rules the code follows:
 - [x] Native exports: Tiled (TMX/TMJ), Godot, Unity, Aseprite, GIF
 - [x] English and Portuguese UI
 - [x] Local Codex CLI provider (ChatGPT plan, no API key)
+- [x] Local inference provider (any OpenAI-compatible server on your network, no API key)
 
 ## FAQ
 
 **Can I use it without paying for an AI API?**
-Yes. The simulated provider runs every workflow offline. You can also import your own art and use the local tools: background removal, palette, slicing, nine-slice, tilesets and maps.
+Yes. The simulated provider runs every workflow offline, your own OpenAI-compatible inference server on the LAN works with no API key and no billing, and you can import your own art and use the local tools: background removal, palette, slicing, nine-slice, tilesets and maps.
 
 **Does it produce real pixel art or just "pixel-art style" images?**
 Real, grid-aligned pixel art at the logical size you ask for (16×16, 32×32, 64×64...). Every reduction step is recorded, and lossy steps are flagged.

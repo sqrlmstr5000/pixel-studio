@@ -1,13 +1,13 @@
 /**
  * Ambiente de desenvolvimento (02 §módulos): aplica as migrações UMA vez,
- * confere o Python, garante o perfil simulado e inicia web + worker juntos,
- * exibindo o endereço local. Ctrl+C encerra os dois.
+ * confere o Python, garante os perfis simulado e de inferência local e inicia
+ * web + worker juntos, exibindo o endereço local. Ctrl+C encerra os dois.
  */
 import { spawn, type ChildProcess } from "node:child_process";
 import path from "node:path";
 import { loadConfig, loadDotEnv, REPO_ROOT } from "@/server/config";
 import { Db } from "@/server/db/connection";
-import { ensureSimulatedProfile } from "@/server/providers/registry";
+import { ensureLocalInferenceProfile, ensureSimulatedProfile } from "@/server/providers/registry";
 import { pythonInfo } from "@/server/python/bridge";
 import { systemClock } from "@/server/util";
 import { runMigrations } from "./migrate";
@@ -20,12 +20,15 @@ const migration = runMigrations();
 console.log(`[dev] dados em ${config.paths.dataDir} · schema v${migration.version} · SQLite ${migration.sqlite}`);
 if (migration.applied.length) console.log(`[dev] migrações aplicadas: ${migration.applied.join(", ")}`);
 
+const db = new Db(config.paths.database);
 if (config.simulatedProvider) {
-  const db = new Db(config.paths.database);
   ensureSimulatedProfile(db, systemClock);
-  db.close();
   console.log("[dev] perfil de provedor simulado disponível (PIXEL_STUDIO_SIMULATED_PROVIDER=0 desliga)");
 }
+ensureLocalInferenceProfile(db, systemClock);
+db.close();
+console.log(`[dev] perfil de inferência local disponível em ${process.env.PIXEL_STUDIO_LOCAL_INFERENCE_BASE_URL ?? "http://192.168.0.30:8099/v1"} (PIXEL_STUDIO_LOCAL_INFERENCE_BASE_URL / _MODEL ajustam)`);
+console.log(process.env.PIXEL_STUDIO_INSECURE_MODE === "1" ? "[dev] modo inseguro do servidor: http aceito para servidores na rede local" : "[dev] http fora do loopback recusado; defina PIXEL_STUDIO_INSECURE_MODE=1 para servidores http na rede local");
 
 const python = await pythonInfo(config.python);
 console.log(python.ok ? `[dev] Python ${python.python} · Pillow ${python.pillow}` : `[dev] AVISO: ${python.error}`);

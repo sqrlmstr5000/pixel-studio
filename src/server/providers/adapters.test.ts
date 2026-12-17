@@ -8,6 +8,8 @@ import { createImage, encodePng, fillRect } from "@/lib/media/png";
 import { listRevisions } from "../catalog/catalog";
 import { makeTestStudio, seedIconJob, type TestStudio } from "../testing";
 import { OpenAIImagesAdapter, OpenRouterAdapter } from "./adapters";
+import { OpenAIChatMultimodalAdapter } from "./openai-chat";
+import { ensureLocalInferenceProfile, LOCAL_INFERENCE_PROFILE_ID } from "./registry";
 import { saveProfile as saveDefaultProfile } from "./profiles";
 import { ProviderRegistry as Registry } from "./registry";
 import { ProviderError, type ProviderSubmitRequest } from "./types";
@@ -47,6 +49,7 @@ afterAll(() => new Promise<void>((r) => server.close(() => r())));
 afterEach(() => {
   handlers = new Map();
   requests.length = 0;
+  delete process.env.PIXEL_STUDIO_INSECURE_MODE;
 });
 
 const json = (res: ServerResponse, status: number, body: unknown, headers: Record<string, string> = {}) =>
@@ -192,6 +195,157 @@ describe("OpenRouter Images", () => {
   });
 });
 
+describe("Inferência local (OpenAI chat multimodal)", () => {
+  it("texto→imagem vai em images/generations com b64_json e sem credencial", async () => {
+    handlers.set("POST /v1/images/generations", (_req, res) => json(res, 200, { data: [{ b64_json: b64(icon()) }] }));
+    const adapter = new OpenAIChatMultimodalAdapter({ id: "p", baseUrl: `${base}/v1`, secretRef: null, model: "flux-3-image-klein" }, { size: "2048x256" });
+    const out = await adapter.submit(generateRequest(), signal());
+    expect(out).toMatchObject({ kind: "sync", cost: null });
+    expect(out.kind === "sync" && out.images[0]?.mime).toBe("image/png");
+    const [req] = requests;
+    expect(req!.headers.authorization).toBeUndefined();
+    expect(JSON.parse(req!.body.toString())).toMatchObject({ model: "flux-3-image-klein", prompt: "poção verde", size: "2048x256", response_format: "b64_json" });
+    expect(JSON.parse(req!.body.toString())).not.toHaveProperty("num_inference_steps");
+  });
+
+  it("referências vão em chat/completions multimodal como data URL com extra_body do canvas", async () => {
+    handlers.set("POST /v1/chat/completions", (_req, res) =>
+      json(res, 200, { choices: [{ message: { content: [{ type: "image_url", image_url: { url: `data:image/png;base64,${b64(icon())}` } }] } }] }),
+    );
+    const adapter = new OpenAIChatMultimodalAdapter({ id: "p", baseUrl: `${base}/v1`, secretRef: null, model: "flux-3-image-klein" }, {});
+    const a = icon([255, 0, 0, 255]);
+    const b = icon([0, 0, 255, 255]);
+    const out = await adapter.submit(generateRequest([{ role: "identity", mime: "image/png", bytes: a }, { role: "palette", mime: "image/png", bytes: b }]), signal());
+    expect(out.kind === "sync" && out.images).toHaveLength(1);
+    const body = JSON.parse(requests[0]!.body.toString());
+    expect(body.model).toBe("flux-3-image-klein");
+    expect(body.messages[0].content[0]).toMatchObject({ type: "text", text: "poção verde" });
+    expect(body.messages[0].content[1].image_url.url).toMatch(/^data:image\/png;base64,/);
+    expect(body.messages[0].content).toHaveLength(3);
+    expect(body.extra_body).toMatchObject({ width: 1024, height: 1024 });
+    expect(body.extra_body).not.toHaveProperty("num_inference_steps");
+  });
+
+  it("http na LAN privada exige modo inseguro do servidor (PIXEL_STUDIO_INSECURE_MODE=1)", () => {
+    delete process.env.PIXEL_STUDIO_INSECURE_MODE;
+    expect(() => new OpenAIChatMultimodalAdapter({ id: "p", baseUrl: "http://192.168.0.30:8099/v1", secretRef: null, model: "m" }, {})).toThrow(/PIXEL_STUDIO_INSECURE_MODE/);
+    process.env.PIXEL_STUDIO_INSECURE_MODE = "1";
+    expect(() => new OpenAIChatMultimodalAdapter({ id: "p", baseUrl: "http://192.168.0.30:8099/v1", secretRef: null, model: "m" }, {})).not.toThrow();
+    delete process.env.PIXEL_STUDIO_INSECURE_MODE;
+    // Loopback continua aceito sem modo inseguro (servidor no próprio computador).
+    expect(() => new OpenAIChatMultimodalAdapter({ id: "p", baseUrl: "http://localhost:8099/v1", secretRef: null, model: "m" }, {})).not.toThrow();
+  });
+
+  it("resposta de chat só com texto é recusa identificada", async () => {
+    handlers.set("POST /v1/chat/completions", (_req, res) => json(res, 200, { choices: [{ message: { content: "Não posso gerar isso." } }] }));
+    const adapter = new OpenAIChatMultimodalAdapter({ id: "p", baseUrl: `${base}/v1`, secretRef: null, model: "m" }, {});
+    const err = await adapter.submit(generateRequest([{ role: "identity", mime: "image/png", bytes: icon() }]), signal()).catch((e) => e);
+    expect(err).toBeInstanceOf(ProviderError);
+    expect(err.kind).toBe("rejected");
+  });
+
+  it("passos e guidance configurados vão nos dois caminhos", async () => {
+    handlers.set("POST /v1/images/generations", (_req, res) => json(res, 200, { data: [{ b64_json: b64(icon()) }] }));
+    handlers.set("POST /v1/chat/completions", (_req, res) =>
+      json(res, 200, { choices: [{ message: { content: [{ type: "image_url", image_url: { url: `data:image/png;base64,${b64(icon())}` } }] } }] }),
+    );
+    const adapter = new OpenAIChatMultimodalAdapter({ id: "p", baseUrl: `${base}/v1`, secretRef: null, model: "m" }, { steps: 6, guidanceScale: 2 });
+    await adapter.submit(generateRequest(), signal());
+    expect(JSON.parse(requests[0]!.body.toString())).toMatchObject({ num_inference_steps: 6, guidance_scale: 2 });
+    await adapter.submit(generateRequest([{ role: "identity", mime: "image/png", bytes: icon() }]), signal());
+    expect(JSON.parse(requests[1]!.body.toString()).extra_body).toMatchObject({ num_inference_steps: 6, guidance_scale: 2 });
+  });
+
+  it("resultado por URL só é baixado de host autorizado, no chat e em generations", async () => {
+    handlers.set("POST /v1/images/generations", (_req, res) => json(res, 200, { data: [{ url: `${base}/files/a.png` }] }));
+    handlers.set("POST /v1/chat/completions", (_req, res) =>
+      json(res, 200, { choices: [{ message: { content: [{ type: "image_url", image_url: { url: `${base}/files/b.png` } }] } }] }),
+    );
+    handlers.set("GET /files/a.png", (_req, res) => res.writeHead(200, { "content-type": "image/png" }).end(Buffer.from(icon())));
+    handlers.set("GET /files/b.png", (_req, res) => res.writeHead(200, { "content-type": "image/png" }).end(Buffer.from(icon([0, 0, 255, 255]))));
+    const host = new URL(base).host;
+    const semHost = new OpenAIChatMultimodalAdapter({ id: "p", baseUrl: `${base}/v1`, secretRef: null, model: "m" }, {});
+    await expect(semHost.submit(generateRequest(), signal())).rejects.toThrow(/não autorizado/);
+    const adapter = new OpenAIChatMultimodalAdapter({ id: "p", baseUrl: `${base}/v1`, secretRef: null, model: "m" }, { allowedDownloadHosts: [host] });
+    const out = await adapter.submit(generateRequest(), signal());
+    expect(out.kind === "sync" && out.images).toHaveLength(1);
+    expect(requests.at(-2)!.headers.authorization).toBeUndefined();
+    const chat = await adapter.submit(generateRequest([{ role: "identity", mime: "image/png", bytes: icon() }]), signal());
+    expect(chat.kind === "sync" && chat.images[0]?.mime).toBe("image/png");
+    // URL com esquema inseguro não é aceita nem com host autorizado (baixa de resultado segue a regra da base).
+    handlers.set("POST /v1/images/generations", (_req, res) => json(res, 200, { data: [{ url: "ftp://exemplo.com/files/c.png" }] }));
+    await expect(adapter.submit(generateRequest(), signal())).rejects.toThrow(/insegura/);
+  });
+
+  it("respostas alternativas do chat: bloco image b64, base64 cru no texto e texto puro", async () => {
+    handlers.set("POST /v1/chat/completions", (_req, res) => json(res, 200, { choices: [{ message: { content: [{ type: "image", b64_json: b64(icon()) }] } }] }));
+    const adapter = new OpenAIChatMultimodalAdapter({ id: "p", baseUrl: `${base}/v1`, secretRef: null, model: "m" }, {});
+    const viaBloco = await adapter.submit(generateRequest([{ role: "identity", mime: "image/png", bytes: icon() }]), signal());
+    expect(viaBloco.kind === "sync" && viaBloco.images).toHaveLength(1);
+    handlers.set("POST /v1/chat/completions", (_req, res) => json(res, 200, { choices: [{ message: { content: `resultado: data:image/png;base64,${b64(icon())}` } }] }));
+    const viaTexto = await adapter.submit(generateRequest([{ role: "identity", mime: "image/png", bytes: icon() }]), signal());
+    expect(viaTexto.kind === "sync" && viaTexto.images).toHaveLength(1);
+    handlers.set("POST /v1/chat/completions", (_req, res) => json(res, 200, { choices: [{ message: { content: [{ type: "text", text: "sem imagem" }] } }] }));
+    await expect(adapter.submit(generateRequest([{ role: "identity", mime: "image/png", bytes: icon() }]), signal())).rejects.toThrow(/não trouxe imagem/);
+  });
+
+  it("operações fora da rota genérica e excesso de referências são bloqueados antes de qualquer chamada", async () => {
+    const adapter = new OpenAIChatMultimodalAdapter({ id: "p", baseUrl: `${base}/v1`, secretRef: null, model: "m" }, { maxReferences: 1 });
+    expect(adapter.capabilities("generate_audio")).toEqual([]);
+    await expect(
+      adapter.submit({ ...generateRequest(), operation: "generate_audio" }, signal()),
+    ).rejects.toThrow(/generate_audio/);
+    const refs = Array.from({ length: 2 }, () => ({ role: "style", mime: "image/png", bytes: icon() }));
+    await expect(adapter.submit(generateRequest(refs), signal())).rejects.toThrow(/até 1 referência/);
+    expect(requests).toHaveLength(0);
+    expect(() => adapter.poll()).toThrow(/síncrona/);
+    expect(() => adapter.fetchResult()).toThrow(/síncrona/);
+  });
+
+  it("alfa nativo declarado com transparent e fundo opaco em operação de borda a borda, com custo do perfil", async () => {
+    handlers.set("POST /v1/images/generations", (_req, res) => json(res, 200, { data: [{ b64_json: b64(icon()) }] }));
+    handlers.set("POST /v1/chat/completions", (_req, res) =>
+      json(res, 200, { choices: [{ message: { content: [{ type: "image_url", image_url: { url: `data:image/png;base64,${b64(icon())}` } }] } }] }),
+    );
+    const adapter = new OpenAIChatMultimodalAdapter({ id: "p", baseUrl: `${base}/v1`, secretRef: null, model: "m" }, { transparent: true, pricePerImage: { amount: 0, unit: "USD" } });
+    expect(adapter.estimate("generate_asset", 2)).toMatchObject({ kind: "known", amount: { amount: 0, unit: "USD" } });
+    expect(adapter.capabilities("generate_asset")).toContain("alpha_output");
+    // Geração de asset quer alfa: fundo transparente não é repassado (o modelo local pinta opaco; remoção local cuida).
+    const alphaReq = generateRequest();
+    (alphaReq.params as Record<string, unknown>).backgroundKey = null;
+    const alphaOut = await adapter.submit(alphaReq, signal());
+    expect(JSON.parse(requests[0]!.body.toString())).toMatchObject({ size: "1024x1024" });
+    expect(alphaOut.kind === "sync" && alphaOut.cost).toMatchObject({ amount: 0, unit: "USD" });
+    // Operação de borda a borda (template de UI) com rota de alfa pede fundo pintado: composição local mantém o alfa.
+    const uiReq = generateRequest([{ role: "guide", mime: "image/png", bytes: icon() }]);
+    uiReq.operation = "generate_ui_template";
+    (uiReq.params as Record<string, unknown>) = { logicalSize: [64, 14] };
+    await adapter.submit(uiReq, signal());
+    expect(JSON.parse(requests.at(-1)!.body.toString()).extra_body).toMatchObject({ background: "opaque", width: 64, height: 14 });
+  });
+
+  it("respostas sem imagem nas duas formas: sem data, item vazio, sem choices e bloco sem URL utilizável", async () => {
+    const adapter = new OpenAIChatMultimodalAdapter({ id: "p", baseUrl: `${base}/v1`, secretRef: null, model: "m" }, {});
+    handlers.set("POST /v1/images/generations", (_req, res) => json(res, 200, {}));
+    await expect(adapter.submit(generateRequest(), signal())).rejects.toThrow(/não trouxe imagem/);
+    handlers.set("POST /v1/images/generations", (_req, res) => json(res, 200, { data: [{}] }));
+    await expect(adapter.submit(generateRequest(), signal())).rejects.toThrow(/não trouxe imagem/);
+    handlers.set("POST /v1/chat/completions", (_req, res) => json(res, 200, {}));
+    await expect(adapter.submit(generateRequest([{ role: "identity", mime: "image/png", bytes: icon() }]), signal())).rejects.toThrow(/não trouxe imagem/);
+    handlers.set("POST /v1/chat/completions", (_req, res) =>
+      json(res, 200, { choices: [{ message: { content: [{ type: "image_url", image_url: { url: "about:blank" } }] } }] }),
+    );
+    await expect(adapter.submit(generateRequest([{ role: "identity", mime: "image/png", bytes: icon() }]), signal())).rejects.toThrow(/não trouxe imagem/);
+  });
+
+  it("perfil com segredo opcional envia a credencial quando declarada", async () => {
+    handlers.set("POST /v1/images/generations", (_req, res) => json(res, 200, { data: [{ b64_json: b64(icon()) }] }));
+    const adapter = new OpenAIChatMultimodalAdapter({ id: "p", baseUrl: `${base}/v1`, secretRef: "TEST_PROVIDER_KEY", model: "m" }, {});
+    await adapter.submit(generateRequest(), signal());
+    expect(requests[0]!.headers.authorization).toBe("Bearer chave-de-teste");
+  });
+});
+
 describe("respostas de erro (comuns aos transportes HTTP)", () => {
   it("402, 402 transitório por pedidos em andamento e 422 com detalhe de validação", async () => {
     const adapter = new OpenRouterAdapter(profile("/api/v1"), { transparent: true });
@@ -245,6 +399,65 @@ describe("cadastro de perfis", () => {
       secretRef: "TEST_PROVIDER_KEY", model: "openai/gpt-image-2.6-flare", config: {},
     });
     expect(new Registry(studio.db, studio.config).adapterFor(profile.id).limits?.("generate_asset").maxReferences).toBe(16);
+  });
+
+  it("aceita http em rede local (LAN privada) e grava o perfil sem credencial", async () => {
+    const { saveProfile, capabilityMatrix, checkProfile } = await import("./profiles");
+    const { ProviderRegistry } = await import("./registry");
+    process.env.PIXEL_STUDIO_INSECURE_MODE = "1"; // http na LAN privada exige o modo inseguro do servidor
+    studio = makeTestStudio();
+    const saved = saveProfile(studio.db, studio.clock, {
+      id: "local",
+      name: "Inferência local",
+      transport: "openai_chat_multimodal",
+      baseUrl: "http://192.168.0.30:8099/v1",
+      model: "flux-3-image-klein",
+      config: { pricePerImage: { amount: 0, unit: "USD" } },
+    });
+    expect(saved).toMatchObject({ transport: "openai_chat_multimodal", baseUrl: "http://192.168.0.30:8099/v1", secretRef: null, secretConfigured: false });
+    const matrix = capabilityMatrix(studio.db, "local");
+    expect(matrix.filter((m) => m.operation === "generate_asset").map((m) => m.capability)).toEqual(["image_references", "text_to_image"]);
+    expect(matrix.every((m) => m.status === "declared")).toBe(true);
+
+    // Verificação gratuita contra o servidor de teste: sem credencial, cabeçalho de autorização ausente.
+    saveProfile(studio.db, studio.clock, { id: "local-check", name: "Local (teste)", transport: "openai_chat_multimodal", baseUrl: `${base}/v1`, model: "MiniMax-H3-Image", config: {} });
+    handlers.set("GET /v1/models", (_req, res) => json(res, 200, { data: [{ id: "MiniMax-H3-Image" }] }));
+    const check = await checkProfile(studio.db, new ProviderRegistry(studio.db, studio.config), "local-check");
+    expect(check).toMatchObject({ ok: true, message: { "pt-BR": expect.stringContaining("listado pelo servidor") } });
+    expect(requests[0]!.headers.authorization).toBeUndefined();
+  });
+
+  it("assegura o perfil de inferência local de primeira classe com URL e modelo padrão", async () => {
+    const { getProfileRow, profileView, ProviderRegistry } = await import("./registry");
+    studio = makeTestStudio();
+    process.env.PIXEL_STUDIO_LOCAL_INFERENCE_BASE_URL = `${base}/v1`;
+    process.env.PIXEL_STUDIO_LOCAL_INFERENCE_SECRET_REF = "TEST_LOCAL_KEY";
+    process.env.TEST_LOCAL_KEY = "valor-local";
+    try {
+      ensureLocalInferenceProfile(studio.db, studio.clock);
+      const registry = new ProviderRegistry(studio.db, studio.config);
+      expect(() => registry.assertReady(LOCAL_INFERENCE_PROFILE_ID)).not.toThrow();
+      const adapter = registry.adapterFor(LOCAL_INFERENCE_PROFILE_ID);
+      expect(adapter.transport).toBe("openai_chat_multimodal");
+      expect(adapter.capabilities("generate_asset")).toEqual(["text_to_image", "image_references"]);
+      expect(adapter.limits?.("generate_asset")?.maxReferences).toBe(4);
+      const row = studio.db.get<{ base_url: string; model: string; secret_ref: string }>("SELECT base_url, model, secret_ref FROM provider_profiles WHERE id = :id", { id: LOCAL_INFERENCE_PROFILE_ID })!;
+      expect(row.base_url).toBe(`${base}/v1`);
+      expect(row.model).toBe("MiniMax-H3-Image");
+      expect(row.secret_ref).toBe("TEST_LOCAL_KEY");
+      expect(profileView(getProfileRow(studio.db, LOCAL_INFERENCE_PROFILE_ID)).secretConfigured).toBe(true);
+      // Idempotente: semear de novo não duplica nem sobrescreve edições do operador.
+      ensureLocalInferenceProfile(studio.db, studio.clock, { baseUrl: "http://10.0.0.5:8099/v1" });
+      expect(studio.db.get<{ base_url: string }>("SELECT base_url FROM provider_profiles WHERE id = :id", { id: LOCAL_INFERENCE_PROFILE_ID })!.base_url).toBe(`${base}/v1`);
+      // Sem o ambiente do segredo, o valor já gravado é preservado.
+      delete process.env.PIXEL_STUDIO_LOCAL_INFERENCE_SECRET_REF;
+      ensureLocalInferenceProfile(studio.db, studio.clock);
+      expect(studio.db.get<{ secret_ref: string }>("SELECT secret_ref FROM provider_profiles WHERE id = :id", { id: LOCAL_INFERENCE_PROFILE_ID })!.secret_ref).toBe("TEST_LOCAL_KEY");
+    } finally {
+      delete process.env.PIXEL_STUDIO_LOCAL_INFERENCE_BASE_URL;
+      delete process.env.PIXEL_STUDIO_LOCAL_INFERENCE_SECRET_REF;
+      delete process.env.TEST_LOCAL_KEY;
+    }
   });
 
   it("recusa http remoto, configuração inválida, segredo em vez de nome e ID reservado", async () => {

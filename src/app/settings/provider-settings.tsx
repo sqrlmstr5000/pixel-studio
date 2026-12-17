@@ -18,8 +18,8 @@ interface ProfileRow extends ProviderProfileView {
 type ModelField = "required" | "optional";
 
 const TRANSPORTS: Record<
-  "openrouter_images" | "codex_cli" | "openai_images",
-  { base: "required" | "optional" | "none"; secret: boolean; model: ModelField; modelPlaceholder: string | null; idPlaceholder: string; hint?: boolean; example: Record<string, unknown> }
+  "openrouter_images" | "codex_cli" | "openai_images" | "openai_chat_multimodal",
+  { base: "required" | "optional" | "none"; secret: boolean | "optional"; model: ModelField; modelPlaceholder: string | null; idPlaceholder: string; hint?: boolean; example: Record<string, unknown> }
 > = {
   openrouter_images: {
     base: "optional",
@@ -46,6 +46,14 @@ const TRANSPORTS: Record<
     modelPlaceholder: "gpt-image-1",
     idPlaceholder: "api-local",
     example: { size: "1024x1024", transparent: true, maxReferences: 16 },
+  },
+  openai_chat_multimodal: {
+    base: "optional",
+    secret: "optional",
+    model: "required",
+    modelPlaceholder: "flux-3-image-klein",
+    idPlaceholder: "local-inference",
+    example: { size: "1024x1024", maxReferences: 4, timeoutMs: 300000 },
   },
 };
 type Transport = keyof typeof TRANSPORTS;
@@ -141,7 +149,7 @@ export function ProviderSettings() {
           name: form.name,
           transport,
           config,
-          ...(spec.secret ? { secretRef: form.secretRef } : {}),
+          ...(form.secretRef.trim() ? { secretRef: form.secretRef.trim() } : {}),
           ...(spec.base === "required" || (spec.base === "optional" && form.baseUrl) ? { baseUrl: form.baseUrl } : {}),
           ...(spec.model === "required" || form.model.trim() ? { model: form.model } : {}),
         },
@@ -308,7 +316,8 @@ export function ProviderSettings() {
           {spec.secret && (
             <label>
               {m.secretVariable}
-              <input value={form.secretRef} onChange={(e) => setForm({ ...form, secretRef: e.target.value.toUpperCase() })} placeholder={transport === "openai_images" ? "OPENAI_API_KEY" : "OPENROUTER_API_KEY"} required />
+              {spec.secret === "optional" ? m.optional : ""}
+              <input value={form.secretRef} onChange={(e) => setForm({ ...form, secretRef: e.target.value.toUpperCase() })} placeholder={transport === "openai_images" ? "OPENAI_API_KEY" : transport === "openai_chat_multimodal" ? "OMNI_API_KEY" : "OPENROUTER_API_KEY"} required={spec.secret !== "optional"} />
             </label>
           )}
           <label>

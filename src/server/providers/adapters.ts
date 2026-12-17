@@ -64,19 +64,19 @@ const OPENAI_BILLING_CODES = [
   "organization_usage_limit_exceeded",
 ];
 
-function host(baseUrl: string): string {
+export function host(baseUrl: string): string {
   return checkBaseUrl(baseUrl).host;
 }
 
-function join(baseUrl: string, path: string): string {
+export function join(baseUrl: string, path: string): string {
   return `${baseUrl.replace(/\/+$/, "")}/${path.replace(/^\/+/, "")}`;
 }
 
-function unknownCost(reason: TextValue): CostEstimate {
+export function unknownCost(reason: TextValue): CostEstimate {
   return { kind: "unknown", reason };
 }
 
-function noPolling(): never {
+export function noPolling(): never {
   throw new ProviderError("rejected", tx("Este transporte responde de forma síncrona; não há job remoto a consultar", "This transport responds synchronously; there is no remote job to poll"));
 }
 

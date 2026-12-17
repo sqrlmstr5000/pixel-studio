@@ -6,6 +6,7 @@ import { DomainFailure } from "../errors";
 import { type Clock, iso } from "../util";
 import { OpenAIImagesAdapter, OpenRouterAdapter } from "./adapters";
 import { CodexCliAdapter } from "./codex-cli";
+import { OpenAIChatMultimodalAdapter } from "./openai-chat";
 import { checkBaseUrl, failOnStatus, providerFetch, resolveSecret } from "./http";
 import { DEFAULT_BASE_URLS, getProfileRow, profileView, type ProviderProfileView, type ProviderRegistry, SIMULATED_PROFILE_ID } from "./registry";
 import { type ProviderAdapter, ProviderError } from "./types";
@@ -24,6 +25,8 @@ const Model = z.string().trim().min(1).max(200);
 export const ProfileInput = z.discriminatedUnion("transport", [
   z.strictObject({ ...common, secretRef: EnvName, transport: z.literal("openai_images"), baseUrl: z.string().min(1), model: Model }),
   z.strictObject({ ...common, secretRef: EnvName, transport: z.literal("openrouter_images"), baseUrl: z.string().min(1).optional(), model: Model }),
+  // Inferência local (OpenAI-compatível na LAN): sem segredo por padrão; URL e modelo do servidor próprio.
+  z.strictObject({ ...common, secretRef: EnvName.optional(), transport: z.literal("openai_chat_multimodal"), baseUrl: z.string().min(1).optional(), model: Model }),
   // Codex CLI local: sem URL nem segredo (usa o login do `codex`); o modelo, opcional, conduz o turno.
   z.strictObject({ ...common, transport: z.literal("codex_cli"), model: Model.optional() }),
 ]);
@@ -33,6 +36,7 @@ export type ProfileInput = z.infer<typeof ProfileInput>;
 export const CONTRACT_SNAPSHOTS: Record<string, LocalizedText> = {
   openai_images: tx("OpenAI Images API (referência oficial consultada em 2026-11-18)", "OpenAI Images API (official reference checked on 2026-11-18)"),
   openrouter_images: tx("OpenRouter Image API (guia e catálogo consultados em 2026-11-18)", "OpenRouter Image API (guide and catalog checked on 2026-11-18)"),
+  openai_chat_multimodal: tx("Contrato OpenAI-compatível do servidor de inferência local (images/generations e chat multimodal; cadastrado em 2026-12-17)", "OpenAI-compatible contract of the local inference server (images/generations and multimodal chat; registered on 2026-12-17)"),
   codex_cli: tx("Codex CLI 0.169 · ferramenta de imagem embutida pela skill imagegen (ensaiada em 2026-11-19)", "Codex CLI 0.169 · built-in image tool via the imagegen skill (tested on 2026-11-19)"),
 };
 
@@ -46,7 +50,7 @@ function buildAdapter(input: ProfileInput): ProviderAdapter {
   const profile = {
     id: input.id,
     baseUrl: ("baseUrl" in input ? input.baseUrl : undefined) ?? DEFAULT_BASE_URLS[input.transport] ?? "",
-    secretRef: "secretRef" in input ? input.secretRef : null,
+    secretRef: ("secretRef" in input ? input.secretRef : undefined) ?? null,
     model: input.model ?? null,
   };
   try {
@@ -55,6 +59,8 @@ function buildAdapter(input: ProfileInput): ProviderAdapter {
         return new OpenAIImagesAdapter(profile, input.config);
       case "openrouter_images":
         return new OpenRouterAdapter(profile, input.config);
+      case "openai_chat_multimodal":
+        return new OpenAIChatMultimodalAdapter(profile, input.config);
       case "codex_cli":
         return new CodexCliAdapter(profile, input.config);
     }
@@ -83,7 +89,7 @@ export function saveProfile(db: Db, clock: Clock, input: ProfileInput): Provider
         name: input.name,
         transport: input.transport,
         base: "baseUrl" in input ? (input.baseUrl ?? null) : null,
-        secret: "secretRef" in input ? input.secretRef : null,
+        secret: ("secretRef" in input ? input.secretRef : undefined) ?? null,
         model: input.model ?? null,
         config: JSON.stringify(input.config),
         now,
@@ -137,9 +143,12 @@ export async function checkProfile(db: Db, registry: ProviderRegistry, profileId
       return { ok: endpoints.length > 0, message: endpoints.length ? tx(`${endpoints.length} rota(s) disponível(is) para ${row.model}`, `${endpoints.length} route(s) available for ${row.model}`) : tx("Modelo sem rotas de imagem", "Model has no image routes"), details: endpoints };
     }
     if (adapter.transport === "codex_cli") return await (adapter as CodexCliAdapter).check(signal);
-    if (adapter.transport === "openai_images") {
-      const url = `${row.base_url!.replace(/\/+$/, "")}/models`;
-      const res = await providerFetch(url, { allowedHost: new URL(url).host, signal, headers: { authorization: `Bearer ${resolveSecret(row.secret_ref)}` } });
+    if (adapter.transport === "openai_images" || adapter.transport === "openai_chat_multimodal") {
+      const base = (row.base_url ?? DEFAULT_BASE_URLS[adapter.transport] ?? "").replace(/\/+$/, "");
+      const url = `${base}/models`;
+      // Inferência local normalmente não exige credencial; quando o perfil declara uma, envia.
+      const headers = row.secret_ref ? { authorization: `Bearer ${resolveSecret(row.secret_ref)}` } : undefined;
+      const res = await providerFetch(url, { allowedHost: new URL(url).host, signal, headers });
       failOnStatus(res);
       const ids = (res.json<{ data?: { id: string }[] }>().data ?? []).map((m) => m.id);
       return {

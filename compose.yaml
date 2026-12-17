@@ -1,0 +1,52 @@
+services:
+  # Configuração única: aplica as migrações e semeia os perfis de provedor
+  # (inclui a inferência local) no volume compartilhado, uma única vez.
+  migrate:
+    build:
+      context: .
+      dockerfile: Dockerfile
+      args:
+        # http na LAN: embutido no bundle do cliente na compilação (remova para exigir https/localhost).
+        - NEXT_PUBLIC_PIXEL_STUDIO_INSECURE_MODE=${NEXT_PUBLIC_PIXEL_STUDIO_INSECURE_MODE:-1}
+    image: pixel-studio:local
+    restart: "no"
+    environment: &app-env
+      - NODE_ENV=production
+      - HOSTNAME=0.0.0.0
+      - PIXEL_STUDIO_ALLOWED_HOSTS=${PIXEL_STUDIO_ALLOWED_HOSTS}
+      # Modo inseguro do SERVIDOR (tempo de execução): http para servidores na rede local (RFC 1918).
+      # Diferente do NEXT_PUBLIC_* (compilação), que é o modo inseguro do cliente. Remova (=0) para exigir https.
+      - PIXEL_STUDIO_INSECURE_MODE=${PIXEL_STUDIO_INSECURE_MODE:-1}
+      - LOCAL_FLUX_API_KEY=${LOCAL_FLUX_API_KEY:-local-dgx-spark}
+      # Segredo opcional da inferência local: o perfil guarda o NOME da variável.
+      - PIXEL_STUDIO_LOCAL_INFERENCE_SECRET_REF=LOCAL_FLUX_API_KEY
+    volumes:
+      - pixel-studio-data:/app/data
+    command: ["npm", "run", "db:migrate"]
+
+  web:
+    image: pixel-studio:local
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+    restart: unless-stopped
+    environment: *app-env
+    ports:
+      - "3003:3000"
+    volumes:
+      - pixel-studio-data:/app/data
+    command: ["npx", "next", "start", "-H", "0.0.0.0", "-p", "3000"]
+
+  worker:
+    image: pixel-studio:local
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+    restart: unless-stopped
+    environment: *app-env
+    volumes:
+      - pixel-studio-data:/app/data
+    command: ["npm", "run", "worker"]
+
+volumes:
+  pixel-studio-data:

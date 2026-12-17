@@ -6,6 +6,7 @@ import { DomainFailure } from "../errors";
 import { type Clock, iso } from "../util";
 import { OpenAIImagesAdapter, OpenRouterAdapter } from "./adapters";
 import { CodexCliAdapter } from "./codex-cli";
+import { OpenAIChatMultimodalAdapter } from "./openai-chat";
 import { FileSimulatedStore, SimulatedProvider } from "./simulated";
 import type { ProviderAdapter } from "./types";
 
@@ -44,6 +45,7 @@ export const SIMULATED_PROFILE_ID = "simulated";
 
 export const DEFAULT_BASE_URLS: Record<string, string> = {
   openrouter_images: "https://openrouter.ai/api/v1",
+  openai_chat_multimodal: "http://192.168.0.30:8099/v1",
 };
 
 export function profileView(row: ProviderProfileRow): ProviderProfileView {
@@ -79,6 +81,28 @@ export function ensureSimulatedProfile(db: Db, clock: Clock, config: { delayMs: 
   );
 }
 
+export const LOCAL_INFERENCE_PROFILE_ID = "local-inference";
+
+/**
+ * Perfil de inferência local de primeira classe: servidor OpenAI-compatível na
+ * rede local, sem credencial por padrão. URL, modelo e segredo (opcional)
+ * ajustáveis por ambiente e sempre editáveis pelo operador em Configurações.
+ * Re-semear nunca sobrescreve edições: só preenche o segredo quando o perfil
+ * ainda não tem um.
+ */
+export function ensureLocalInferenceProfile(db: Db, clock: Clock, config: { baseUrl?: string; model?: string; secretRef?: string | null } = {}) {
+  const baseUrl = config.baseUrl ?? process.env.PIXEL_STUDIO_LOCAL_INFERENCE_BASE_URL ?? DEFAULT_BASE_URLS.openai_chat_multimodal!;
+  const model = config.model ?? process.env.PIXEL_STUDIO_LOCAL_INFERENCE_MODEL ?? "MiniMax-H3-Image";
+  const secretRef = config.secretRef ?? process.env.PIXEL_STUDIO_LOCAL_INFERENCE_SECRET_REF ?? null;
+  const now = iso(clock.now());
+  db.run(
+    `INSERT INTO provider_profiles (id, name, transport, base_url, secret_ref, model, concurrency, config_json, created_at, updated_at)
+     VALUES (:id, 'Inferência local (OpenAI-compatível)', 'openai_chat_multimodal', :base, :secret, :model, 1, '{}', :now, :now)
+     ON CONFLICT (id) DO UPDATE SET secret_ref = COALESCE(provider_profiles.secret_ref, :secret)`,
+    { id: LOCAL_INFERENCE_PROFILE_ID, base: baseUrl, secret: secretRef, model, now },
+  );
+}
+
 export class ProviderRegistry {
   constructor(
     private readonly db: Db,
@@ -108,6 +132,8 @@ export class ProviderRegistry {
         return new OpenAIImagesAdapter(profile, config);
       case "openrouter_images":
         return new OpenRouterAdapter(profile, config);
+      case "openai_chat_multimodal":
+        return new OpenAIChatMultimodalAdapter(profile, config);
       case "codex_cli":
         return new CodexCliAdapter(profile, config);
       default:

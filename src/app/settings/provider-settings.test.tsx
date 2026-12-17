@@ -82,6 +82,30 @@ it("edits and checks a remote profile using only the credential reference, inval
   });
 });
 
+it("saves a local inference profile without a credential and optional base URL", async () => {
+  fetchProviders.mockImplementation(async (url, init) => {
+    if (url === endpoint && !init?.method) return Response.json({ profiles: [] });
+    if (url === endpoint && init?.method === "POST") return Response.json({ profile: { ...openRouter, id: "local-inference", transport: "openai_chat_multimodal" } }, { status: 201 });
+    throw new Error(`Unexpected request: ${init?.method} ${url}`);
+  });
+  render(<ProviderSettings />);
+  await screen.findByText("Codex not configured");
+  const editor = screen.getByRole("region", { name: "Add or update a profile" });
+  const profile = within(editor);
+  fireEvent.change(profile.getByRole("combobox", { name: "Transport" }), { target: { value: "openai_chat_multimodal" } });
+  for (const [name, value] of Object.entries({ ID: "local-inference", Name: "Local inference", Model: "flux-3-image-klein", "Base URL": "http://192.168.0.30:8099/v1" })) {
+    fireEvent.change(profile.getByRole("textbox", { name: new RegExp(`^${name}`) }), { target: { value } });
+  }
+  fireEvent.click(profile.getByRole("button", { name: "Save profile" }));
+  expect(await profile.findByText(/Profile saved/)).toBeTruthy();
+  const body = fetchProviders.mock.calls.find(([url, init]) => url === endpoint && init?.method === "POST")?.[1]?.body;
+  expect(JSON.parse(body as string)).toEqual({
+    id: "local-inference", name: "Local inference", transport: "openai_chat_multimodal",
+    model: "flux-3-image-klein", baseUrl: "http://192.168.0.30:8099/v1",
+    config: { size: "1024x1024", maxReferences: 4, timeoutMs: 300000 },
+  });
+});
+
 it("does not save invalid JSON and shows field-level validation returned by the API", async () => {
   fetchProviders.mockImplementation(async (_url, init) => init?.method === "POST"
     ? Response.json({ code: "validation_failed", details: { issues: [{ path: ["baseUrl"], message: "Use HTTPS or a loopback address" }] } }, { status: 422 })

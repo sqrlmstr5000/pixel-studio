@@ -33,7 +33,33 @@ export interface HttpResponse {
   json<T = unknown>(): T;
 }
 
-/** Base aceita: https, ou http apenas em loopback (API customizada local explicitamente cadastrada). */
+/** Normaliza o hostname para comparação: sem colchetes IPv6, minúsculo. */
+function hostnameKey(hostname: string): string {
+  return hostname.replace(/^\[/, "").replace(/\]$/, "").toLowerCase();
+}
+
+/** Modo inseguro do servidor (`PIXEL_STUDIO_INSECURE_MODE=1`): aceita http em rede local fora do loopback. */
+function insecureServerMode(): boolean {
+  return process.env.PIXEL_STUDIO_INSECURE_MODE === "1";
+}
+
+/** Rede local: loopback, LAN privada (RFC 1918), ULA IPv6 e nomes mDNS. Inferência local fora do loopback. */
+function isLocalNetwork(hostname: string): boolean {
+  const h = hostnameKey(hostname);
+  if (LOOPBACK.has(h)) return true;
+  if (h.endsWith(".local") || h.endsWith(".localhost")) return true;
+  const ipv4 = /^(\d+)\.(\d+)\.(\d+)\.(\d+)$/.exec(h);
+  if (ipv4) {
+    const octets = ipv4.slice(1).map(Number);
+    if (octets.some((n) => n > 255)) return false;
+    const [a = -1, b = -1] = octets;
+    return a === 10 || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168);
+  }
+  return /^(fc|fd)[0-9a-f]{4}/.test(h) && h.includes(":"); // ULA IPv6 fc00::/7
+}
+
+/** Base aceita: https sempre; http em loopback (servidor no próprio computador); http na LAN privada
+ *  (RFC 1918, ULA, mDNS) só com `PIXEL_STUDIO_INSECURE_MODE=1`, porque o tráfego não é criptografado. */
 export function checkBaseUrl(baseUrl: string): URL {
   let url: URL;
   try {
@@ -42,8 +68,24 @@ export function checkBaseUrl(baseUrl: string): URL {
     throw new DomainFailure("validation_failed", tx(`URL base inválida: ${baseUrl}`, `Invalid base URL: ${baseUrl}`));
   }
   if (url.protocol === "https:") return url;
-  if (url.protocol === "http:" && LOOPBACK.has(url.hostname)) return url;
-  throw new DomainFailure("validation_failed", tx("A URL base precisa usar https (http só para um servidor no próprio computador)", "The base URL must use https (http only for a server on this computer)"));
+  if (url.protocol === "http:" && isLocalNetwork(url.hostname)) {
+    if (LOOPBACK.has(hostnameKey(url.hostname))) return url;
+    if (insecureServerMode()) return url;
+    throw new DomainFailure(
+      "validation_failed",
+      tx(
+        "Servidor http fora do loopback exige PIXEL_STUDIO_INSECURE_MODE=1 no servidor (o tráfego na rede local não é criptografado); prefira https com NODE_EXTRA_CA_CERTS apontando para o certificado próprio",
+        "http outside loopback requires PIXEL_STUDIO_INSECURE_MODE=1 on the server (traffic on the local network is unencrypted); prefer https with NODE_EXTRA_CA_CERTS pointing to your certificate",
+      ),
+    );
+  }
+  throw new DomainFailure(
+    "validation_failed",
+    tx(
+      "A URL base precisa usar https ou apontar para um servidor na rede local (http só para loopback ou LAN privada)",
+      "The base URL must use https or point to a server on the local network (http only for loopback or a private LAN)",
+    ),
+  );
 }
 
 function errorCode(err: unknown): string | undefined {

@@ -1,4 +1,4 @@
-import type { CostAmount, GenerationPlan } from "@/contracts";
+import type { CostAmount, CostEstimate, GenerationPlan } from "@/contracts";
 import { type Locale, pick, type TextValue } from "@/i18n/locales";
 import { commonMessages } from "@/i18n/messages/common";
 
@@ -17,16 +17,20 @@ export function costText(cost: CostAmount, locale: Locale): string {
 
 /** Estimativa do plano congelado: conhecida, faixa ou desconhecida (com o motivo). */
 export function estimateText(plan: GenerationPlan, locale: Locale): string {
+  return estimateValueText(plan.limits.estimate, locale);
+}
+
+/** Rótulo de uma estimativa sem o plano inteiro (ex.: confirmar o custo antes de regerar um clipe). */
+export function estimateValueText(estimate: CostEstimate, locale: Locale): string {
   const m = commonMessages[locale].cost;
-  const e = plan.limits.estimate;
-  if (e.kind === "known") return costText(e.amount, locale);
-  if (e.kind === "range") {
-    if (e.min.unit !== e.max.unit) return m.mixedRange(costText(e.min, locale), costText(e.max, locale));
-    const min = e.min.unit === "generations" || e.min.unit === "credits" ? formatNumber(e.min.amount, locale) : formatMoney(e.min.amount, e.min.unit, locale);
-    return `${min}–${costText(e.max, locale)}`;
+  if (estimate.kind === "known") return costText(estimate.amount, locale);
+  if (estimate.kind === "range") {
+    if (estimate.min.unit !== estimate.max.unit) return m.mixedRange(costText(estimate.min, locale), costText(estimate.max, locale));
+    const min = estimate.min.unit === "generations" || estimate.min.unit === "credits" ? formatNumber(estimate.min.amount, locale) : formatMoney(estimate.min.amount, estimate.min.unit, locale);
+    return `${min}–${costText(estimate.max, locale)}`;
   }
   // O motivo pode vir bilíngue do servidor ou como texto gravado num idioma só.
-  return m.unknown(pick(e.reason as TextValue, locale));
+  return m.unknown(pick(estimate.reason as TextValue, locale));
 }
 
 function formatNumber(n: number, locale: Locale): string {

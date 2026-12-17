@@ -3,18 +3,21 @@ import { z } from "zod";
 import {
   type BasePayload,
   type ClipPayload,
+  type CostEstimate,
   Direction,
   DIRECTIONS_8,
   DurationMs,
+  type GenerationPlan,
   Id,
   MotionPayload,
   PLAN_OPERATIONS,
   type PlanOperation,
 } from "@/contracts";
+import { canonicalDigest } from "@/domain/canonical-json";
 import { orientationFor } from "@/domain/animation/directions";
 import { BUILTIN_PRESETS, presetText } from "@/domain/animation/presets";
 import { retimeClip } from "@/domain/animation/timeline";
-import { type AssetView, createAsset, getAsset, getProject, getStyleRevision, listRevisions, publishRevision, type RevisionView } from "../catalog/catalog";
+import { type AssetView, createAsset, getAsset, getProject, getRevision, getStyleRevision, listRevisions, publishRevision, type RevisionView } from "../catalog/catalog";
 import { DomainFailure } from "../errors";
 import { mustBlob } from "../jobs/handlers/pipelines/shared";
 import { listProfiles } from "../providers/registry";
@@ -172,6 +175,54 @@ export async function runAnimationChecked(studio: Studio, projectId: string, raw
 }
 
 // ---------------------------------------------------------------------------
+// Regerar clipe (mesmo plano congelado, nova variação)
+// ---------------------------------------------------------------------------
+
+export const RegenerateClipInput = z.strictObject({ clipRevisionId: Id });
+
+/**
+ * Regera o clipe reenviando o plano congelado do job que o gerou: nova variação
+ * deliberada (contador crescente na chave de idempotência), ou seja, um novo
+ * envio possivelmente pago. Revisões locais (retime, edição) e importadas não
+ * têm job de geração e são recusadas; o asset não pode estar arquivado.
+ */
+export function regenerateClip(studio: Studio, projectId: string, raw: z.input<typeof RegenerateClipInput>) {
+  const { clipRevisionId } = RegenerateClipInput.parse(raw);
+  const revision = getRevision(studio.db, projectId, clipRevisionId);
+  const asset = getAsset(studio.db, projectId, revision.assetId);
+  if (asset.family !== "character" || asset.kind !== "clip") {
+    throw new DomainFailure("validation_failed", tx(`A revisão não é de um clipe (${asset.family}/${asset.kind})`, `The revision is not a clip (${asset.family}/${asset.kind})`));
+  }
+  if (asset.archivedAt) {
+    throw new DomainFailure("not_found", tx("O clipe foi excluído neste projeto", "The clip was deleted in this project"));
+  }
+  if (!revision.jobAttemptId) {
+    throw new DomainFailure("validation_failed", tx("Só revisões geradas por um job podem ser regeradas; gere de novo na aba de origem", "Only revisions produced by a job can be regenerated; generate again from the source tab"));
+  }
+  // A tentativa existe (chave estrangeira) e o job pertence ao projeto da revisão.
+  const attempt = studio.db.get<{ job_id: string }>("SELECT job_id FROM job_attempts WHERE id = :id", { id: revision.jobAttemptId });
+  const job = studio.queue.getForProject(projectId, attempt!.job_id);
+  const request = JSON.parse(job.request_json) as { plan?: GenerationPlan; planDigest?: string; targetAssetId?: string };
+  if (!request?.plan || !request.planDigest || !request.targetAssetId || canonicalDigest(request.plan) !== request.planDigest) {
+    throw new DomainFailure("validation_failed", tx("Plano original do clipe ilegível; gere de novo na aba de origem", "The clip's original plan is unreadable; generate again from the source tab"));
+  }
+  const prefix = `animation:${request.planDigest}:`;
+  const rows = studio.db.all<{ idempotency_key: string }>("SELECT idempotency_key FROM jobs WHERE project_id = :p AND idempotency_key LIKE :pat", { p: projectId, pat: `${prefix}%` });
+  // Chaves são `animation:<digest>:<variação>`; sufixo não numérico (dado antigo) não conta para o contador.
+  const next =
+    rows.reduce((max, r) => {
+      const suffix = r.idempotency_key.slice(prefix.length);
+      return /^\d+$/.test(suffix) ? Math.max(max, Number(suffix)) : max;
+    }, -1) + 1;
+  if (next > 999) {
+    throw new DomainFailure("validation_failed", tx("Limite de 1000 variações deste plano alcançado; monte um plano novo", "Limit of 1000 variations of this plan reached; build a new plan"));
+  }
+  const key = `${prefix}${next}`;
+  const { job: queued, created } = submitJob(studio, projectId, { kind: "generation", request: { plan: request.plan, planDigest: request.planDigest, targetAssetId: request.targetAssetId } }, key);
+  return { job: queued, created, idempotencyKey: key, variation: next, targetAssetId: request.targetAssetId, plan: request.plan, digest: request.planDigest };
+}
+
+// ---------------------------------------------------------------------------
 // Retime local
 // ---------------------------------------------------------------------------
 
@@ -314,6 +365,35 @@ export function composeBaseViews(studio: Studio, projectId: string, raw: z.input
 
 const ANIMATION_OPS: PlanOperation[] = ["animate_preset", "animate_text", "animate_skeleton", "rotate_views", ...S3_OPERATIONS];
 
+/** Prompt e estimativa gravados pelo job que gerou a revisão; nulos para edições locais e importações. */
+export interface ClipRunData {
+  prompt: { brief: string; compiled: string } | null;
+  estimate: CostEstimate | null;
+}
+
+function clipRunData(studio: Studio, projectId: string): Map<string, ClipRunData> {
+  const rows = studio.db.all<{ id: string; brief: string | null; prompt_sent: string | null; request_json: string | null }>(
+    `SELECT r.id, g.brief, g.prompt_sent, j.request_json
+     FROM asset_revisions r
+     JOIN assets a ON a.id = r.asset_id AND a.family = 'character' AND a.kind = 'clip'
+     LEFT JOIN job_attempts t ON t.id = r.job_attempt_id
+     LEFT JOIN jobs j ON j.id = t.job_id
+     LEFT JOIN generation_runs g ON g.attempt_id = t.id
+     WHERE r.project_id = :p`,
+    { p: projectId },
+  );
+  const map = new Map<string, ClipRunData>();
+  for (const row of rows) {
+    // O pedido é gravado com CHECK json_valid; um pedido de geração sempre traz o plano congelado.
+    const plan = row.request_json ? (JSON.parse(row.request_json) as { plan?: GenerationPlan } | null)?.plan : undefined;
+    map.set(row.id, {
+      prompt: row.brief != null && row.prompt_sent != null ? { brief: row.brief, compiled: row.prompt_sent } : null,
+      estimate: plan?.limits?.estimate ?? null,
+    });
+  }
+  return map;
+}
+
 function revisionsOf(studio: Studio, projectId: string, family: "character", kind: string) {
   return studio.db
     .all<{ id: string }>("SELECT id FROM assets WHERE project_id = :p AND family = :f AND kind = :k AND archived_at IS NULL ORDER BY updated_at DESC", { p: projectId, f: family, k: kind })
@@ -355,6 +435,7 @@ export function animationOverview(studio: Studio, projectId: string) {
     }
     return { id: p.id, name: p.name, transport: p.transport, simulated: p.simulated, unavailable, routes, estimate };
   });
+  const clipRuns = clipRunData(studio, projectId);
   return {
     projectId,
     projection,
@@ -362,7 +443,11 @@ export function animationOverview(studio: Studio, projectId: string) {
     // Rótulo e intenção bilíngues ao lado do preset (o preset em si não muda: seu digest é fonte de planos).
     presets: BUILTIN_PRESETS.map((p) => ({ ...p, text: presetText(p) })),
     bases: revisionsOf(studio, projectId, "character", "base"),
-    clips: revisionsOf(studio, projectId, "character", "clip"),
+    // Clipes trazem o prompt e a estimativa do job que os gerou (nulos nas revisões locais).
+    clips: revisionsOf(studio, projectId, "character", "clip").map((entry) => ({
+      ...entry,
+      revisions: entry.revisions.map((r) => ({ ...r, run: clipRuns.get(r.id)! })),
+    })),
     motions: revisionsOf(studio, projectId, "character", "motion"),
     // Cartão S3: matriz de estados × direções, referências de roupa e etiquetas.
     states: stateMatrix(studio, projectId),

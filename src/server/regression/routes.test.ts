@@ -1,7 +1,9 @@
 import path from "node:path";
 import { afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import * as animationRoute from "@/app/api/v1/projects/[projectId]/animation/route";
+import * as regenerateRoute from "@/app/api/v1/projects/[projectId]/animation/regenerate/route";
 import * as retimeRoute from "@/app/api/v1/projects/[projectId]/animation/retime/route";
+import * as runRoute from "@/app/api/v1/projects/[projectId]/animation/run/route";
 import * as assetRoute from "@/app/api/v1/projects/[projectId]/assets/[assetId]/route";
 import * as reviewsRoute from "@/app/api/v1/projects/[projectId]/assets/[assetId]/reviews/route";
 import * as revisionsRoute from "@/app/api/v1/projects/[projectId]/assets/[assetId]/revisions/route";
@@ -40,6 +42,7 @@ import type { JobView } from "../jobs/queue";
 import { SimulatedProvider } from "../providers/simulated";
 import { pythonInfo } from "../python/bridge";
 import { makeTestStudio, type TestStudio } from "../testing";
+import type { ClipRunData } from "../animation/service";
 
 const GLOBAL_KEY = Symbol.for("pixel-studio.web");
 const globals = globalThis as Record<symbol, unknown>;
@@ -65,7 +68,7 @@ afterEach(() => {
 type Handler<P> = (req: Request, ctx: { params: Promise<P> }) => Promise<Response>;
 
 function call<P>(handler: Handler<P>, params: NoInfer<P>, { method = "GET", body, query = "", headers }: {
-  method?: "GET" | "POST";
+  method?: "GET" | "POST" | "DELETE";
   body?: unknown;
   query?: string;
   headers?: Record<string, string>;
@@ -142,7 +145,7 @@ async function seedClareira(name: string) {
   return { projectId, revisionMap };
 }
 
-type CatalogEntry = { asset: AssetView; revisions: RevisionView[] };
+type CatalogEntry = { asset: AssetView; revisions: (RevisionView & { run: ClipRunData })[] };
 type JobSubmission = { job: JobView; created: boolean };
 
 function previewIcon(projectId: string, variants: number, brief: string) {
@@ -405,6 +408,52 @@ describe("Studio route integration", { timeout: 30_000 }, () => {
       revisions: [{ id: revision.id, status: "candidate" }, { id: original.id, status: "approved" }],
     });
     expect(await json(call(jobsRoute.GET, { projectId }))).toEqual({ jobs: [] });
+  });
+
+  it("serves the clip prompt from the generating job, regenerates a new variation and archives a deleted clip", async () => {
+    const { projectId, revisionMap } = await seedClareira("Clip maintenance workshop");
+    const baseRevisionId = revisionMap["warrior-base-v1"]!;
+    const brief = "golpe de espada com recuo";
+    const { job } = await json<{ job: JobView }>(call(runRoute.POST, { projectId }, {
+      method: "POST",
+      body: { plan: { operation: "animate_text", providerProfileId: "simulated", baseRevisionId, direction: "S", actionText: brief, durationsMs: [120, 90, 60, 180], playback: "loop" }, oneClick: false },
+    }), 202);
+    const done = await runJob(projectId, job.id);
+
+    // A visão da página traz o prompt e a estimativa do job gerador; clipes importados não têm prompt.
+    const { clips } = await json<{ clips: CatalogEntry[] }>(call(animationRoute.GET, { projectId }));
+    const revisionId = (done.result as { revisionIds: string[] }).revisionIds[0]!;
+    const entry = clips.find((c) => c.revisions.some((r) => r.id === revisionId))!;
+    const view = entry.revisions.find((r) => r.id === revisionId)!;
+    expect(view.run.prompt).toMatchObject({ brief, compiled: expect.stringContaining(brief) });
+    expect(view.run.estimate).not.toBeNull();
+    const imported = clips.flatMap((c) => c.revisions).find((r) => r.id === revisionMap["warrior-attack-osh-s-v1"])!;
+    expect(imported.run).toEqual({ prompt: null, estimate: null });
+
+    // Regerar: o plano congelado volta como variação nova (novo envio pago) e publica candidata no mesmo asset.
+    const regen = (revisionId: string) => call(regenerateRoute.POST, { projectId }, { method: "POST", body: { clipRevisionId: revisionId } });
+    const first = await json<{ created: boolean; idempotencyKey: string; job: JobView }>(regen(revisionId), 202);
+    expect(first.created).toBe(true);
+    expect(first.idempotencyKey).toMatch(/:1$/);
+    expect(first.job).toMatchObject({ state: "queued" });
+    expect((first.job.request as { plan: { operation: string } }).plan.operation).toBe("animate_text");
+    await runJob(projectId, first.job.id);
+    expect(await json<{ idempotencyKey: string }>(regen(revisionId), 202)).toMatchObject({ idempotencyKey: expect.stringMatching(/:2$/) });
+
+    // Revisão local (retime) não tem job de geração: regerar recusa.
+    const retimed = await json<{ revision: RevisionView; unchanged: boolean }>(call(retimeRoute.POST, { projectId }, {
+      method: "POST", body: { clipRevisionId: revisionId, durationsMs: [200, 90, 60, 180] },
+    }), 201);
+    expect(retimed.unchanged).toBe(false);
+    expect(await json(regen(retimed.revision.id), 422)).toMatchObject({ code: "validation_failed" });
+
+    // Excluir: arquiva o asset, que sai das listas vivas; regerar o clipe excluído responde como inexistente.
+    const assetId = entry.asset.id;
+    const deleted = await json<{ asset: AssetView }>(call(assetRoute.DELETE, { projectId, assetId }, { method: "DELETE" }));
+    expect(deleted.asset.archivedAt).not.toBeNull();
+    expect(await json<{ asset: AssetView }>(call(assetRoute.DELETE, { projectId, assetId }, { method: "DELETE" }))).toMatchObject({ asset: { archivedAt: deleted.asset.archivedAt } });
+    expect((await json<{ clips: CatalogEntry[] }>(call(animationRoute.GET, { projectId }))).clips.find((c) => c.asset.id === assetId)).toBeUndefined();
+    expect(await json(regen(revisionId), 404)).toMatchObject({ code: "not_found" });
   });
 
   it("requires approved parallax layers and publishes the camera-tested composite bytes", async () => {

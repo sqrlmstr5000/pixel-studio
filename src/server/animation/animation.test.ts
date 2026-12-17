@@ -12,14 +12,14 @@ import { validateManifest } from "@/domain/manifest/validate";
 import { buildClareira } from "@/fixtures/clareira";
 import { createImage, encodePng, fillRect, type Rgba, type RgbaImage } from "@/lib/media/png";
 import { readZip, writeZip } from "@/lib/zip";
-import { createProject, getAsset, getRevision, listRevisions, reviewRevision } from "../catalog/catalog";
+import { archiveAsset, createProject, getAsset, getRevision, listRevisions, reviewRevision } from "../catalog/catalog";
 import { DomainFailure } from "../errors";
 import { exportFilePath, getExport, requestExport } from "../export/exports";
 import { importPortablePackage } from "../export/import";
 import { saveProfile } from "../providers/profiles";
 import { makeTestStudio, type TestStudio } from "../testing";
 import { buildAnimateSkeletonPlan, buildAnimateTextPlan, buildRotateViewsPlan } from "./plans";
-import { composeBaseViews, retimeClipRevision, runAnimation, saveMotion } from "./service";
+import { animationOverview, composeBaseViews, regenerateClip, retimeClipRevision, runAnimation, saveMotion } from "./service";
 
 const PYTHON = path.join(process.cwd(), "python", ".venv", "bin", "python");
 const READER = path.join(process.cwd(), "consumers", "portable_reader", "read_portable.py");
@@ -398,5 +398,72 @@ describe.skipIf(!existsSync(PYTHON))("animação (cartão S1)", () => {
     const saved = saveMotion(studio, project.id, { baseRevisionId: base.id, motion: humanoidMotion([64, 64], 3) });
     expect(() => buildAnimateSkeletonPlan(studio, project.id, { operation: "animate_skeleton", providerProfileId: "simulated", baseRevisionId: base.id, motionRevisionId: saved.revision.id, actionText: "x", playback: "once" })).toThrow(/precisa estar aprovado/);
     expect(listRevisions(studio.db, project.id, saved.asset.id)).toHaveLength(1);
+  });
+
+  it("clipe mostra o prompt do job que o gerou; regerar reenvia o plano congelado como variação nova; excluir arquiva o asset", async () => {
+    const { project, base } = await setup();
+    const brief = "golpe de espada com recuo";
+    const run = runAnimation(studio, project.id, {
+      plan: { operation: "animate_text", providerProfileId: "simulated", baseRevisionId: base.id, direction: "S", actionText: brief, durationsMs: [120, 90, 60, 180], playback: "loop" },
+    });
+    await runAll();
+    const clip = clipOf(project.id, run.job.id);
+
+    // A visão da página traz o prompt e a estimativa gravados pelo job gerador.
+    const generated = animationOverview(studio, project.id).clips.find((c) => c.asset.id === clip.assetId)!.revisions.find((r) => r.id === clip.id)!;
+    expect(generated.run.prompt).toMatchObject({ brief, compiled: expect.stringContaining(brief) });
+    expect(generated.run.estimate).not.toBeNull();
+
+    // Revisão local (retime) não tem job de geração: sem prompt e regerar recusa.
+    const retimed = retimeClipRevision(studio, project.id, { clipRevisionId: clip.id, durationsMs: [200, 90, 60, 180] });
+    const local = animationOverview(studio, project.id).clips.find((c) => c.asset.id === clip.assetId)!.revisions.find((r) => r.id === retimed.revision.id)!;
+    expect(local.run).toEqual({ prompt: null, estimate: null });
+    expect(() => regenerateClip(studio, project.id, { clipRevisionId: retimed.revision.id })).toThrow(/job/);
+    expect(() => regenerateClip(studio, project.id, { clipRevisionId: "revisao-inexistente" })).toThrow(/não encontrada/);
+    expect(() => regenerateClip(studio, project.id, { clipRevisionId: base.id })).toThrow(/não é de um clipe/);
+
+    // Pedido antigo sem plano congelado: regerar recusa em vez de enviar às cegas.
+    studio.db.run("UPDATE jobs SET request_json = '{}' WHERE id = :id", { id: run.job.id });
+    expect(() => regenerateClip(studio, project.id, { clipRevisionId: clip.id })).toThrow(/ilegível/);
+    studio.db.run("UPDATE jobs SET request_json = :r WHERE id = :id", { id: run.job.id, r: JSON.stringify({ plan: run.plan, planDigest: run.digest, targetAssetId: clip.assetId }) });
+
+    // Regerar: reenvia o plano congelado como variação deliberada (novo envio pago), publicando candidata no mesmo asset.
+    const parts = run.plan.parts.length;
+    const chargedBefore = studio.simulatedStore.read().charged;
+    const first = regenerateClip(studio, project.id, { clipRevisionId: clip.id });
+    expect(first.created).toBe(true);
+    expect(first.idempotencyKey).toBe(`animation:${run.digest}:1`);
+    expect(first.plan).toEqual(run.plan);
+    expect(first.targetAssetId).toBe(clip.assetId);
+    const second = regenerateClip(studio, project.id, { clipRevisionId: clip.id });
+    expect(second.idempotencyKey).toBe(`animation:${run.digest}:2`);
+    await runAll();
+    expect(studio.simulatedStore.read().charged - chargedBefore).toBe(2 * parts);
+    const regenerated = clipOf(project.id, first.job.id);
+    expect(regenerated.assetId).toBe(clip.assetId);
+    expect(regenerated.id).not.toBe(clip.id);
+    expect((regenerated.payload as ClipPayload).frames.map((f) => f.frameId)).toEqual((clip.payload as ClipPayload).frames.map((f) => f.frameId));
+
+    // Excluir: arquiva o asset; sai das listas vivas e regerar recusa.
+    const archived = archiveAsset(studio.db, studio.clock, project.id, clip.assetId);
+    expect(archived.archivedAt).not.toBeNull();
+    expect(animationOverview(studio, project.id).clips.find((c) => c.asset.id === clip.assetId)).toBeUndefined();
+    expect(() => regenerateClip(studio, project.id, { clipRevisionId: clip.id })).toThrow(/excluído|deleted/);
+  });
+
+  it("regerar respeita o limite de 1000 variações do mesmo plano", async () => {
+    const { project, base } = await setup();
+    const run = runAnimation(studio, project.id, {
+      plan: { operation: "animate_text", providerProfileId: "simulated", baseRevisionId: base.id, direction: "S", actionText: "golpe", durationsMs: [100, 100, 100, 100], playback: "loop" },
+    });
+    await runAll();
+    const clip = clipOf(project.id, run.job.id);
+    const request = { plan: run.plan, planDigest: run.digest, targetAssetId: clip.assetId };
+    // Uma chave antiga com sufixo não numérico não conta para o contador.
+    studio.queue.enqueue({ projectId: project.id, kind: "generation", request, idempotencyKey: `animation:${run.digest}:rascunho` });
+    for (let v = 1; v <= 999; v++) {
+      studio.queue.enqueue({ projectId: project.id, kind: "generation", request, idempotencyKey: `animation:${run.digest}:${v}` });
+    }
+    expect(() => regenerateClip(studio, project.id, { clipRevisionId: clip.id })).toThrow(/1000 variações/);
   });
 });

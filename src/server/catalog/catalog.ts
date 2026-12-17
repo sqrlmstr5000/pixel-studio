@@ -521,6 +521,17 @@ export function reviewRevision(db: Db, clock: Clock, input: ReviewInput): Review
   });
 }
 
+/** Arquiva o asset (exclusão reversível): sai das listas vivas e da exportação; revisões e pacotes já exportados continuam resolvendo. */
+export function archiveAsset(db: Db, clock: Clock, projectId: string, assetId: string): AssetView {
+  return db.transaction(() => {
+    const asset = getAsset(db, projectId, assetId);
+    if (asset.archivedAt) return asset;
+    const now = iso(clock.now());
+    db.run("UPDATE assets SET archived_at = :now, updated_at = :now WHERE id = :id", { id: asset.id, now });
+    return getAsset(db, projectId, assetId);
+  });
+}
+
 /** Origem de cada revisão do asset: de quais revisões ela depende (referências, peças, derivação). */
 export function assetLineage(db: Db, projectId: string, assetId: string) {
   getAsset(db, projectId, assetId);

@@ -17,6 +17,7 @@ Set `API=http://127.0.0.1:3000/api/v1` and `P="$API/projects/$PROJECT"`. Paths b
 | GET | /projects/{projectId}/assets | `{assets}`; optional `?family=character` (or another family). |
 | POST | /projects/{projectId}/assets | `{family,kind,name}` → `{asset}`. Match the operation's exact family/kind before creating a target. |
 | GET | /projects/{projectId}/assets/{assetId} | `{asset,revisions,lineage}`. `asset.approvedRevisionId` is the current approved revision; older approved revisions can still exist. |
+| DELETE | /projects/{projectId}/assets/{assetId} | Archives the asset (soft delete): it leaves live listings and exports; revisions and already exported packages keep resolving. |
 | GET | /projects/{projectId}/assets/{assetId}/revisions | `{revisions}` including files, payload, status and technical report. |
 | POST | /projects/{projectId}/assets/{assetId}/revisions | Publish a candidate from upload, compatible local job output, or UI component. See below. |
 | POST | /projects/{projectId}/assets/{assetId}/reviews | `{revisionId,decision,expectedActiveRevisionId,reason?}` → `{asset,revision,affectedDependents}`. |

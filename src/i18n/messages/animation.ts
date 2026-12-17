@@ -110,6 +110,16 @@ export const animationMessages = defineMessages({
         retimeLocal: "retime local (sem geração)",
         warnings: (n: number) => `${n} ${plural(n, "alerta", "alertas")}`,
         exportNote: "Aprovados, os clipes entram na exportação portátil pela biblioteca do projeto.",
+        promptHeading: "Prompt enviado ao modelo",
+        promptBrief: "Pedido escrito pelo artista",
+        regenerate: "Regerar",
+        regenerateConfirm: (cost: string | null) =>
+          `Regerar envia o mesmo plano outra vez (nova variação${cost ? ` · estimativa: ${cost}` : ""}). Continuar?`,
+        regenerateQueued: (id: string) => `Job ${id} na fila: nova variação do mesmo plano.`,
+        deleteClip: "Excluir clipe",
+        deleteConfirm: (name: string) =>
+          `Excluir "${name}"? O clipe sai das listas e da exportação; pacotes já exportados continuam resolvendo.`,
+        deleted: (name: string) => `Clipe "${name}" excluído.`,
       },
       jobsHeading: "Jobs de animação",
     },
@@ -451,6 +461,16 @@ export const animationMessages = defineMessages({
         retimeLocal: "local retime (no generation)",
         warnings: (n: number) => `${n} ${plural(n, "warning", "warnings")}`,
         exportNote: "Once approved, clips go into the portable export from the project library.",
+        promptHeading: "Prompt sent to the model",
+        promptBrief: "Artist's brief",
+        regenerate: "Regenerate",
+        regenerateConfirm: (cost: string | null) =>
+          `Regenerating submits the same plan again (a new variation${cost ? ` · estimate: ${cost}` : ""}). Continue?`,
+        regenerateQueued: (id: string) => `Job ${id} queued: a new variation of the same plan.`,
+        deleteClip: "Delete clip",
+        deleteConfirm: (name: string) =>
+          `Delete "${name}"? The clip leaves the lists and exports; already exported packages keep resolving.`,
+        deleted: (name: string) => `Clip "${name}" deleted.`,
       },
       jobsHeading: "Animation jobs",
     },

@@ -12,6 +12,7 @@ Paths below are relative to `/api/v1`. IDs are project-local references unless n
 | POST | /projects/{projectId}/animation/states | Keep selected views and record rejected views as gaps |
 | POST | /projects/{projectId}/animation/views | Pick views across revisions of a base |
 | POST | /projects/{projectId}/animation/retime | Update timing without regenerating pixels |
+| POST | /projects/{projectId}/animation/regenerate | Re-submit a clip's frozen plan as a new variation; potentially paid |
 | POST | /projects/{projectId}/animation/run | Freeze a plan and enqueue work; potentially paid |
 | GET | /projects/{projectId}/equipment | Discover rigs, clips, overlays, loadouts, items, profiles, and jobs |
 | POST | /projects/{projectId}/equipment/coverage/plan | Preview coverage/reuse or a rigid view, with estimated cost |

@@ -6,7 +6,7 @@ import type { BasePayload, ClipPayload, Direction, MotionPayload, ProjectionKind
 import { BUILTIN_PRESETS, presetText } from "@/domain/animation/presets";
 import type { RevisionView } from "@/server/catalog/catalog";
 import { ApiError, apiFetch, errorMessage } from "@/app/client/api";
-import { costText } from "@/app/client/cost";
+import { costText, estimateValueText } from "@/app/client/cost";
 import { usePoll } from "@/app/client/use-poll";
 import { useLocale, useMessages, useText } from "@/i18n/client";
 import type { TextValue } from "@/i18n/locales";
@@ -626,6 +626,7 @@ function ClipsTab({ projectId, base, clips, onChanged }: { projectId: string; ba
   const m = useMessages(animationMessages);
   const t = m.studio.clips;
   const c = useMessages(commonMessages);
+  const locale = useLocale();
   const text = useText();
   const own = clips.filter((c) => c.asset.name.startsWith(`${base.asset.name} · `) || c.revisions.some((r) => (r.technicalReport as { baseAssetId?: string } | null)?.baseAssetId === base.asset.id));
   const [selected, setSelected] = useState<string | null>(null);
@@ -691,7 +692,54 @@ function ClipsTab({ projectId, base, clips, onChanged }: { projectId: string; ba
                   {c.reject}
                 </button>
               )}
+              {current.revision.run.prompt && (
+                <button
+                  type="button"
+                  className="secondary"
+                  onClick={async () => {
+                    const cost = current.revision.run.estimate ? estimateValueText(current.revision.run.estimate, locale) : null;
+                    if (!window.confirm(t.regenerateConfirm(cost))) return;
+                    try {
+                      const res = await apiFetch<{ job: { id: string } }>(`/projects/${projectId}/animation/regenerate`, {
+                        method: "POST",
+                        json: { clipRevisionId: current.revision.id },
+                      });
+                      setMessage(t.regenerateQueued(res.job.id));
+                      onChanged();
+                    } catch (err) {
+                      setMessage(errorText(err));
+                    }
+                  }}
+                >
+                  {t.regenerate}
+                </button>
+              )}
+              <button
+                type="button"
+                className="secondary"
+                onClick={async () => {
+                  if (!window.confirm(t.deleteConfirm(current.asset.name))) return;
+                  try {
+                    await apiFetch(`/projects/${projectId}/assets/${current.asset.id}`, { method: "DELETE" });
+                    setMessage(t.deleted(current.asset.name));
+                    onChanged();
+                  } catch (err) {
+                    setMessage(errorText(err));
+                  }
+                }}
+              >
+                {t.deleteClip}
+              </button>
             </div>
+            {current.revision.run.prompt && (
+              <div className="small">
+                <p>
+                  <strong>{t.promptHeading}</strong>
+                  {current.revision.run.prompt.brief ? ` · ${t.promptBrief}: ${current.revision.run.prompt.brief}` : ""}
+                </p>
+                <pre>{current.revision.run.prompt.compiled}</pre>
+              </div>
+            )}
             {((current.revision.technicalReport as { warnings?: TextValue[] } | null)?.warnings ?? []).map((w, i) => (
               <p key={i} className="small error">
                 {text(w)}

@@ -24,6 +24,7 @@ import { listProfiles } from "../providers/registry";
 import { jobView, submitJob } from "../services";
 import type { Studio } from "../studio";
 import { chooseRoute, failureText, loadBase, loadClip } from "./base";
+import { listCustomPresets } from "./custom-presets";
 import { S3_OPERATIONS } from "./provider-temporal";
 import {
   AnimateObjectPlanInput,
@@ -442,6 +443,8 @@ export function animationOverview(studio: Studio, projectId: string) {
     orientation: orientationFor(projection),
     // Rótulo e intenção bilíngues ao lado do preset (o preset em si não muda: seu digest é fonte de planos).
     presets: BUILTIN_PRESETS.map((p) => ({ ...p, text: presetText(p) })),
+    // Modelos salvos do texto livre: versão ativa mais recente por chave.
+    customPresets: listCustomPresets(studio, projectId),
     bases: revisionsOf(studio, projectId, "character", "base"),
     // Clipes trazem o prompt e a estimativa do job que os gerou (nulos nas revisões locais).
     clips: revisionsOf(studio, projectId, "character", "clip").map((entry) => ({

@@ -18,6 +18,8 @@ import { exportFilePath, getExport, requestExport } from "../export/exports";
 import { importPortablePackage } from "../export/import";
 import { saveProfile } from "../providers/profiles";
 import { makeTestStudio, type TestStudio } from "../testing";
+import { textActionKey } from "./base";
+import { archiveCustomPreset, customPresetPlanInput, listCustomPresets, saveCustomPreset } from "./custom-presets";
 import { buildAnimateSkeletonPlan, buildAnimateTextPlan, buildRotateViewsPlan } from "./plans";
 import { animationOverview, composeBaseViews, regenerateClip, retimeClipRevision, runAnimation, saveMotion } from "./service";
 
@@ -465,5 +467,134 @@ describe.skipIf(!existsSync(PYTHON))("animação (cartão S1)", () => {
       studio.queue.enqueue({ projectId: project.id, kind: "generation", request, idempotencyKey: `animation:${run.digest}:${v}` });
     }
     expect(() => regenerateClip(studio, project.id, { clipRevisionId: clip.id })).toThrow(/1000 variações/);
+  });
+
+  it("modelo salvo do texto livre roda com um clique e publica o clipe com os tempos gravados", async () => {
+    const { project, base } = await setup();
+    const { preset } = saveCustomPreset(studio, project.id, {
+      label: "Pulo no lugar",
+      actionText: "pula no lugar com os braços abertos e aterrissa agachado",
+      durationsMs: [120, 90, 160, 120],
+      playback: "once",
+    });
+    const plan = { ...customPresetPlanInput(preset, { providerProfileId: "simulated", baseRevisionId: base.id, direction: "S" }), costCeiling: ceiling };
+    const run = runAnimation(studio, project.id, { plan, oneClick: true });
+    expect(run.route.strategy).toBe("native");
+    expect(run.plan.prompt.brief).toBe(preset.actionText);
+    await runAll();
+    const clip = clipOf(project.id, run.job.id);
+    const payload = clip.payload as ClipPayload;
+    expect(payload.frames.map((f) => [f.frameId, f.durationMs])).toEqual([["f01", 120], ["f02", 90], ["f03", 160], ["f04", 120]]);
+    expect(payload).toMatchObject({ action: textActionKey(preset.actionText), direction: "S", playback: "once" });
+    expect(getAsset(studio.db, project.id, clip.assetId).name).toBe(`Guerreiro · ${textActionKey(preset.actionText)} · S`);
+    expect(parseRevisionPayload("character", "clip", payload).success).toBe(true);
+  });
+});
+
+describe("modelos personalizados de um clique (texto livre salvo como preset)", () => {
+  it("salva v1, deduplica conteúdo idêntico, versiona mudanças e lista a versão ativa mais recente", async () => {
+    const { project } = await setup();
+    const first = saveCustomPreset(studio, project.id, {
+      label: "Pulo no lugar",
+      actionText: "pula no lugar com os braços abertos e aterrissa agachado",
+      durationsMs: [120, 90, 160, 120],
+      playback: "once",
+    });
+    expect(first.created).toBe(true);
+    expect(first.preset).toMatchObject({ key: "pulo_no_lugar", version: 1, label: "Pulo no lugar", actionText: "pula no lugar com os braços abertos e aterrissa agachado", versions: 1 });
+
+    // Mesmo conteúdo (rótulo só muda caixa) devolve a versão existente, sem criar nada.
+    const same = saveCustomPreset(studio, project.id, {
+      label: "pulo NO lugar",
+      actionText: "pula no lugar com os braços abertos e aterrissa agachado",
+      durationsMs: [120, 90, 160, 120],
+      playback: "once",
+    });
+    expect(same.created).toBe(false);
+    expect(same.preset).toMatchObject({ key: "pulo_no_lugar", version: 1 });
+    expect(listCustomPresets(studio, project.id)).toHaveLength(1);
+
+    // Conteúdo novo = versão nova; a lista traz só a ativa mais recente, com a contagem de versões.
+    const second = saveCustomPreset(studio, project.id, {
+      label: "Pulo no lugar",
+      actionText: "pula e gira no ar",
+      durationsMs: [100, 100, 140],
+      playback: "loop",
+    });
+    expect(second.created).toBe(true);
+    expect(second.preset).toMatchObject({ key: "pulo_no_lugar", version: 2, actionText: "pula e gira no ar", versions: 2 });
+    expect(listCustomPresets(studio, project.id)).toMatchObject([{ key: "pulo_no_lugar", version: 2, actionText: "pula e gira no ar" }]);
+    expect(animationOverview(studio, project.id).customPresets).toMatchObject([{ key: "pulo_no_lugar", version: 2 }]);
+  });
+
+  it("arquivar esconde o modelo; salvar conteúdo idêntico reativa a mesma versão; chave desconhecida é recusada", async () => {
+    const { project } = await setup();
+    const { preset } = saveCustomPreset(studio, project.id, { label: "Giro", actionText: "gira no lugar", durationsMs: [90, 90, 90], playback: "loop" });
+    expect(listCustomPresets(studio, project.id).map((p) => p.key)).toEqual(["giro"]);
+    expect(archiveCustomPreset(studio, project.id, preset.key)).toMatchObject({ archived: true });
+    expect(listCustomPresets(studio, project.id)).toEqual([]);
+    expect(animationOverview(studio, project.id).customPresets).toEqual([]);
+
+    // Conteúdo idêntico reativa a mesma versão em vez de criar v2.
+    const again = saveCustomPreset(studio, project.id, { label: "Giro", actionText: "gira no lugar", durationsMs: [90, 90, 90], playback: "loop" });
+    expect(again.created).toBe(false);
+    expect(again.preset).toMatchObject({ key: "giro", version: 1, versions: 1 });
+    expect(listCustomPresets(studio, project.id)).toHaveLength(1);
+
+    // Conteúdo diferente depois de arquivado cria versão nova ativa.
+    const v2 = saveCustomPreset(studio, project.id, { label: "Giro", actionText: "gira e pula", durationsMs: [90, 90, 90], playback: "loop" });
+    expect(v2.created).toBe(true);
+    expect(v2.preset).toMatchObject({ key: "giro", version: 2, versions: 2 });
+    expect(() => archiveCustomPreset(studio, project.id, "inexistente")).toThrow(/não existe|does not exist/);
+  });
+
+  it("chave que colide com preset embutido é recusada; limites do contrato valem na entrada", async () => {
+    const { project } = await setup();
+    expect(() => saveCustomPreset(studio, project.id, { label: "Walk", actionText: "anda no lugar", durationsMs: [120], playback: "loop" })).toThrow(/embutido|builtin/);
+    expect(() => saveCustomPreset(studio, project.id, { label: "", actionText: "pula", durationsMs: [100], playback: "loop" })).toThrow();
+    expect(() => saveCustomPreset(studio, project.id, { label: "Pulo", actionText: "  ", durationsMs: [100], playback: "loop" })).toThrow();
+    expect(() => saveCustomPreset(studio, project.id, { label: "Pulo", actionText: "pula", durationsMs: Array(17).fill(100), playback: "loop" })).toThrow();
+    expect(() => saveCustomPreset(studio, project.id, { label: "Pulo", actionText: "pula", durationsMs: [0], playback: "loop" })).toThrow();
+    expect(() => saveCustomPreset(studio, project.id, { label: "Pulo", actionText: "pula", durationsMs: [100], playback: "sempre" as "loop" })).toThrow();
+  });
+
+  it("um clique de modelo: sem teto bloqueia antes de enfileirar; com teto, pedido igual devolve o mesmo job", async () => {
+    const { project, base } = await setup();
+    const { preset } = saveCustomPreset(studio, project.id, { label: "Pulo", actionText: "pula reto no lugar", durationsMs: [100, 100], playback: "loop" });
+    const withoutCeiling = customPresetPlanInput(preset, { providerProfileId: "simulated", baseRevisionId: base.id, direction: "S", costCeiling: null });
+    let failure: DomainFailure | undefined;
+    try {
+      runAnimation(studio, project.id, { plan: withoutCeiling, oneClick: true });
+    } catch (err) {
+      failure = err as DomainFailure;
+    }
+    expect(failure?.code).toBe("budget_exceeded");
+    expect(failure?.details).toMatchObject({ needsConfiguration: true, reason: "ceiling_missing" });
+    expect(studio.simulatedStore.read().charged).toBe(0);
+
+    const plan = { ...withoutCeiling, costCeiling: ceiling };
+    const run = runAnimation(studio, project.id, { plan, oneClick: true });
+    expect(run.created).toBe(true);
+    const repeat = runAnimation(studio, project.id, { plan, oneClick: true });
+    expect(repeat.created).toBe(false);
+    expect(repeat.job.id).toBe(run.job.id);
+    expect(repeat.digest).toBe(run.digest);
+  });
+
+  it("editar o modelo cria versão nova e o plano congelado da versão anterior continua válido", async () => {
+    const { project, base } = await setup();
+    const v1 = saveCustomPreset(studio, project.id, { label: "Pulo", actionText: "pula reto", durationsMs: [100, 100], playback: "loop" });
+    const planV1 = { ...customPresetPlanInput(v1.preset, { providerProfileId: "simulated", baseRevisionId: base.id, direction: "S" }), costCeiling: ceiling };
+    const run = runAnimation(studio, project.id, { plan: planV1, oneClick: true });
+
+    const v2 = saveCustomPreset(studio, project.id, { label: "Pulo", actionText: "pula e gira", durationsMs: [100, 100], playback: "loop" });
+    expect(v2.created).toBe(true);
+    expect(v2.preset.version).toBe(2);
+    expect(listCustomPresets(studio, project.id)).toMatchObject([{ key: "pulo", version: 2, actionText: "pula e gira", versions: 2 }]);
+
+    // Reenviar os campos congelados da v1 devolve o job original: versões antigas seguem regeneráveis.
+    const again = runAnimation(studio, project.id, { plan: planV1, oneClick: true });
+    expect(again.created).toBe(false);
+    expect(again.job.id).toBe(run.job.id);
   });
 });

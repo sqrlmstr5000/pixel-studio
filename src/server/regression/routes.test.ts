@@ -1,6 +1,8 @@
 import path from "node:path";
 import { afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import * as animationRoute from "@/app/api/v1/projects/[projectId]/animation/route";
+import * as presetsRoute from "@/app/api/v1/projects/[projectId]/animation/presets/route";
+import * as presetKeyRoute from "@/app/api/v1/projects/[projectId]/animation/presets/[key]/route";
 import * as regenerateRoute from "@/app/api/v1/projects/[projectId]/animation/regenerate/route";
 import * as retimeRoute from "@/app/api/v1/projects/[projectId]/animation/retime/route";
 import * as runRoute from "@/app/api/v1/projects/[projectId]/animation/run/route";
@@ -454,6 +456,66 @@ describe("Studio route integration", { timeout: 30_000 }, () => {
     expect(await json<{ asset: AssetView }>(call(assetRoute.DELETE, { projectId, assetId }, { method: "DELETE" }))).toMatchObject({ asset: { archivedAt: deleted.asset.archivedAt } });
     expect((await json<{ clips: CatalogEntry[] }>(call(animationRoute.GET, { projectId }))).clips.find((c) => c.asset.id === assetId)).toBeUndefined();
     expect(await json(regen(revisionId), 404)).toMatchObject({ code: "not_found" });
+  });
+
+  it("saves free-text templates, lists them in the overview and runs one as a one-click submission", async () => {
+    const { projectId, revisionMap } = await seedClareira("Template workshop");
+    const baseRevisionId = revisionMap["warrior-base-v1"]!;
+    const post = (body: unknown) => call(presetsRoute.POST, { projectId }, { method: "POST", body });
+    const fields = { actionText: "jumps straight up and lands crouching", durationsMs: [120, 90, 160, 120], playback: "once" };
+    const saved = await json<{ preset: { key: string; version: number; label: string; actionText: string }; created: boolean }>(
+      post({ label: "Jump in place", ...fields }),
+      201,
+    );
+    expect(saved.created).toBe(true);
+    expect(saved.preset).toMatchObject({ key: "jump_in_place", version: 1, label: "Jump in place", actionText: fields.actionText });
+
+    // Mesmo conteúdo devolve a versão existente (200) em vez de empilhar.
+    const repeat = await json<{ preset: { version: number }; created: boolean }>(post({ label: "jump in place", ...fields }), 200);
+    expect(repeat.created).toBe(false);
+    expect(repeat.preset.version).toBe(1);
+
+    // Colisão com preset embutido e campos fora do contrato são recusados sem gravar.
+    expect(await json(post({ label: "Walk", actionText: "walks in place", durationsMs: [120], playback: "loop" }), 422)).toMatchObject({ code: "validation_failed" });
+    expect(await json(post({ label: "Gap", actionText: "g", durationsMs: [], playback: "loop" }), 422)).toMatchObject({ code: "validation_failed" });
+
+    // A visão da página traz o modelo salvo.
+    const overview = await json<{ customPresets: { key: string; version: number; actionText: string }[] }>(call(animationRoute.GET, { projectId }));
+    expect(overview.customPresets).toMatchObject([{ key: "jump_in_place", version: 1, actionText: fields.actionText }]);
+
+    // Um clique com os campos congelados do modelo: teto conhecido dentro do teto, mesmo digest.
+    const run = await json<JobSubmission>(
+      call(runRoute.POST, { projectId }, {
+        method: "POST",
+        body: {
+          plan: { operation: "animate_text", providerProfileId: "simulated", baseRevisionId, direction: "S", ...fields, costCeiling: { amount: 5, unit: "generations" } },
+          oneClick: true,
+        },
+      }),
+      202,
+    );
+    expect(run.created).toBe(true);
+    const job = await runJob(projectId, run.job.id);
+    const revisionId = (job.result as { revisionIds: string[] }).revisionIds[0]!;
+    const { clips } = await json<{ clips: CatalogEntry[] }>(call(animationRoute.GET, { projectId }));
+    const clip = ClipPayload.parse(clips.flatMap((c) => c.revisions).find((r) => r.id === revisionId)!.payload);
+    expect(clip.frames.map((f) => [f.frameId, f.durationMs])).toEqual([["f01", 120], ["f02", 90], ["f03", 160], ["f04", 120]]);
+    expect(clip.playback).toBe("once");
+
+    // Um clique sem teto é recusado antes de enfileirar (nada cobrado).
+    const noCeiling = await json(
+      call(runRoute.POST, { projectId }, {
+        method: "POST",
+        body: { plan: { operation: "animate_text", providerProfileId: "simulated", baseRevisionId, direction: "S", ...fields }, oneClick: true },
+      }),
+      422,
+    );
+    expect(noCeiling).toMatchObject({ code: "budget_exceeded", details: { needsConfiguration: true, reason: "ceiling_missing" } });
+
+    // Arquivar esconde o modelo; chave desconhecida responde como inexistente.
+    expect(await json(call(presetKeyRoute.DELETE, { projectId, key: "jump_in_place" }, { method: "DELETE" }))).toMatchObject({ archived: true });
+    expect((await json<{ customPresets: unknown[] }>(call(animationRoute.GET, { projectId }))).customPresets).toEqual([]);
+    expect(await json(call(presetKeyRoute.DELETE, { projectId, key: "missing" }, { method: "DELETE" }), 404)).toMatchObject({ code: "not_found" });
   });
 
   it("requires approved parallax layers and publishes the camera-tested composite bytes", async () => {

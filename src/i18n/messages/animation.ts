@@ -70,6 +70,11 @@ export const animationMessages = defineMessages({
         skeletonSequence: "Sequência de esqueleto (exige movimento aprovado)",
         textAction: "Ação por texto",
         animate: "Animar",
+        templateCard: "Modelo salvo",
+        deleteTemplate: "Excluir modelo",
+        deleteTemplateConfirm: (name: string) =>
+          `Excluir o modelo "${name}"? Clipes e jobs já criados mantêm os campos que congelaram.`,
+        deletedTemplate: (name: string) => `Modelo "${name}" excluído.`,
       },
       config: {
         legend: (name: string) => `Configuração do atalho (${name})`,
@@ -89,6 +94,10 @@ export const animationMessages = defineMessages({
         motionPlaceholder: "ex.: pula no lugar com os braços abertos e aterrissa agachado",
         framesLabel: "Quadros",
         note: "Texto não garante poses exatas: a animação por texto nativa recebe a vista e a ação; rotas genéricas desenham uma folha que é fatiada localmente.",
+        templateName: "Nome do modelo",
+        templateNamePlaceholder: "ex.: Pulo no lugar",
+        saveTemplate: "Salvar como modelo de um clique",
+        savedTemplate: (name: string) => `Modelo "${name}" salvo: use na aba Um clique.`,
       },
       skeleton: {
         noView: (d: string) => `A base não tem a vista ${d}; gere-a na aba Vistas.`,
@@ -421,6 +430,11 @@ export const animationMessages = defineMessages({
         skeletonSequence: "Skeleton sequence (needs an approved motion)",
         textAction: "Text action",
         animate: "Animate",
+        templateCard: "Saved template",
+        deleteTemplate: "Delete template",
+        deleteTemplateConfirm: (name: string) =>
+          `Delete the "${name}" template? Existing clips and jobs keep the fields they froze.`,
+        deletedTemplate: (name: string) => `Template "${name}" deleted.`,
       },
       config: {
         legend: (name: string) => `Shortcut settings (${name})`,
@@ -440,6 +454,10 @@ export const animationMessages = defineMessages({
         motionPlaceholder: "e.g. jumps in place with arms spread and lands crouching",
         framesLabel: "Frames",
         note: "Text doesn't guarantee exact poses: native text animation receives the view and the action; generic routes draw a sheet that is sliced locally.",
+        templateName: "Template name",
+        templateNamePlaceholder: "e.g. Jump in place",
+        saveTemplate: "Save as One click template",
+        savedTemplate: (name: string) => `Template "${name}" saved: run it in the One click tab.`,
       },
       skeleton: {
         noView: (d: string) => `The base has no ${d} view; generate it in the Views tab.`,

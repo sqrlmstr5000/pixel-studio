@@ -202,6 +202,7 @@ python/.venv/bin/python -I scripts/showcase-codex.py <date>
 - **Modes:**
   - one-click presets (idle, walk, run, attacks, hurt);
   - free-text actions;
+  - free-text motions saved as **versioned one-click templates** (per project; content identity dedupes, edits create new versions, delete archives softly);
   - a **skeleton editor** with a keypoint timeline (18-joint humanoid);
   - **4/8-direction views** with isometric direction mapping.
 - **No implicit mirroring:** a missing asymmetric direction is reported, never silently flipped.
@@ -520,7 +521,7 @@ The table lists where each feature area has behavioral checks. A server or pipel
 | **Generation and providers** | [Generate, review, export in the browser](e2e/studio.spec.ts), [ordered references](src/server/jobs/generation-references.test.ts), [plan, idempotency and recovery](src/server/regression/routes.test.ts), [provider setup](src/app/settings/provider-settings.test.tsx), [HTTP adapters](src/server/providers/adapters.test.ts) and [Codex CLI](src/server/providers/codex-cli.test.ts). |
 | **Raster post-processing** | [Pipeline outputs](python/tests/test_operations.py) and [upload, process, cache and chain](src/server/jobs/local-process.test.ts). |
 | **Inpainting and comparison** | [Draw a mask on a resized canvas and inspect exact pixel differences in Chromium](e2e/inpaint.spec.ts); [native and local-composite routes](src/server/inpaint.test.ts) verify protected RGBA bytes. |
-| **Animation, views and skeletons** | [Presets, direction gaps, rigs, retiming, playback, clip prompt/regeneration/deletion](src/server/animation/animation.test.ts), [HTTP clip routes](src/server/regression/routes.test.ts) and [frame construction](python/tests/test_animation.py). |
+| **Animation, views and skeletons** | [Presets, direction gaps, rigs, retiming, playback, clip prompt/regeneration/deletion](src/server/animation/animation.test.ts), [saved free-text templates: versioning, dedupe, archive, one-click run and ceiling gating](src/server/regression/routes.test.ts), [HTTP clip routes](src/server/regression/routes.test.ts), [frame construction](python/tests/test_animation.py) and [saving and running a template in Chromium](e2e/studio.spec.ts). |
 | **Character/object states and library edits** | [States, in-betweens and protected edits](src/server/animation/temporal.test.ts); [tags, mirror, resize, split and deletion](src/server/library/library.test.ts). |
 | **Textures, tilesets and maps** | [World pipeline and passages](src/server/world/world.test.ts), editor [drafts, conflicts and three projections](src/app/projects/%5BprojectId%5D/world/map-editor.test.tsx), [create, paint, undo, reopen and export a map in Chromium](e2e/world.spec.ts). |
 | **Equipment and loadouts** | [Slot conflicts, coverage, alignment, composition and offline swaps](src/server/equipment/equipment.test.ts); [equipment raster operations](python/tests/test_equipment.py). |

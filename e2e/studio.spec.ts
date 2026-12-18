@@ -102,6 +102,57 @@ test("generate, review and download a text-only icon as a portable ZIP", async (
   expect(png.equals(await reviewedMedia.body())).toBe(true);
 });
 
+test("save a free-text motion as a One click template and run it from the preset tab", async ({ page }) => {
+  test.setTimeout(120_000);
+  await page.goto("/");
+  await createProject(page, `Template workshop ${randomUUID()}`);
+  const main = page.getByRole("main");
+
+  await main.getByRole("radio", { name: /^Character/ }).check();
+  await main.getByRole("textbox", { name: "Name", exact: true }).fill("Trail scout");
+  await main.getByRole("textbox", { name: "Art brief", exact: true }).fill("A scout with a green cloak, seen from the south");
+  await main.getByRole("combobox", { name: "Model", exact: true }).selectOption({ label: "Local simulation · No charge" });
+  await main.getByRole("button", { name: "Generate character", exact: true }).click();
+
+  const review = main.getByRole("link", { name: "Review sprites", exact: true });
+  await expect(review).toBeVisible({ timeout: 30_000 });
+  await review.click();
+  await main.getByRole("button", { name: "Approve", exact: true }).click();
+  await expect(main.getByText("active", { exact: true })).toBeVisible();
+
+  const workspace = page.getByRole("navigation", { name: "Project workspace" });
+  await workspace.getByRole("link", { name: "Animation", exact: true }).click();
+
+  // Free text: describe the motion and save it as a template with the current timing.
+  await main.getByRole("button", { name: "Free text", exact: true }).click();
+  const motion = "jumps straight up and lands crouching";
+  await main.getByRole("textbox", { name: "Describe the motion", exact: true }).fill(motion);
+  await main.getByRole("textbox", { name: "Template name", exact: true }).fill("Jump in place");
+  await main.getByRole("button", { name: "Save as One click template", exact: true }).click();
+  await expect(main.getByText('Template "Jump in place" saved: run it in the One click tab.', { exact: true })).toBeVisible();
+
+  // One click: the saved template renders next to the builtin presets and runs with the shortcut.
+  await main.getByRole("button", { name: "One click", exact: true }).click();
+  const templateCard = main.locator("article.anim-preset", { hasText: "Jump in place" });
+  await expect(templateCard).toBeVisible();
+  await expect(templateCard).toContainText("4 frames · 120/120/120/120 ms · loop");
+  await expect(templateCard).toContainText(motion);
+
+  // First click without a ceiling opens the shortcut settings instead of submitting.
+  await templateCard.getByRole("button", { name: "Animate", exact: true }).click();
+  await expect(main.getByText("Set this profile's cost ceiling before the first click.", { exact: true })).toBeVisible();
+  await main.getByRole("spinbutton", { name: "Ceiling per submission", exact: true }).fill("5");
+  await main.getByRole("button", { name: "Save settings", exact: true }).click();
+  await templateCard.getByRole("button", { name: "Animate", exact: true }).click();
+  await expect(main.getByText(/Job \S+ queued ·/)).toBeVisible({ timeout: 30_000 });
+
+  // Deleting the template is explicit: confirm, and it leaves the grid.
+  await page.on("dialog", (dialog) => dialog.accept());
+  await templateCard.getByRole("button", { name: "Delete template", exact: true }).click();
+  await expect(main.getByText('Template "Jump in place" deleted.', { exact: true })).toBeVisible();
+  await expect(templateCard).toHaveCount(0);
+});
+
 test("onboard from a template, safely revise its plan and check localized readiness on mobile", async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 });
   await page.goto("/");

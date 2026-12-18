@@ -179,8 +179,8 @@ export function AnimationStudio({ projectId }: { projectId: string }) {
       {message && <p className="small">{message}</p>}
       {base && approved && basePayload && profile && (
         <>
-          {tab === "preset" && <PresetTab projectId={projectId} profile={profile} baseRevisionId={approved.id} direction={direction} hasView={hasView} run={run} />}
-          {tab === "text" && <TextTab projectId={projectId} profile={profile} baseRevisionId={approved.id} direction={direction} run={run} />}
+          {tab === "preset" && <PresetTab projectId={projectId} profile={profile} baseRevisionId={approved.id} direction={direction} hasView={hasView} customPresets={data.customPresets} run={run} onChanged={refresh} />}
+          {tab === "text" && <TextTab projectId={projectId} profile={profile} baseRevisionId={approved.id} direction={direction} run={run} onChanged={refresh} />}
           {tab === "skeleton" && (
             <SkeletonTab
               key={`${approved.id}:${direction}:${editorPreset ?? ""}`}
@@ -263,7 +263,7 @@ function RouteBadges({ profile }: { profile: ProfileInfo }) {
 // Um clique
 // ---------------------------------------------------------------------------
 
-function PresetTab(props: { projectId: string; profile: ProfileInfo; baseRevisionId: string; direction: Direction; hasView: (d: Direction) => boolean; run: (plan: Record<string, unknown>, o?: { oneClick?: boolean; allowUnknownCost?: boolean }) => Promise<RunResult | null> }) {
+function PresetTab(props: { projectId: string; profile: ProfileInfo; baseRevisionId: string; direction: Direction; hasView: (d: Direction) => boolean; customPresets: Overview["customPresets"]; run: (plan: Record<string, unknown>, o?: { oneClick?: boolean; allowUnknownCost?: boolean }) => Promise<RunResult | null>; onChanged: () => void }) {
   const { projectId, profile } = props;
   const m = useMessages(animationMessages);
   const t = m.studio.preset;
@@ -273,6 +273,7 @@ function PresetTab(props: { projectId: string; profile: ProfileInfo; baseRevisio
   const [editing, setEditing] = useState(false);
   const [busy, setBusy] = useState<string | null>(null);
   const [reason, setReason] = useState<string | null>(null);
+  const [message, setMessage] = useState<string | null>(null);
 
   useEffect(() => {
     // Configuração por perfil guardada no navegador (conveniência; o servidor decide o envio pelo plano).
@@ -324,6 +325,51 @@ function PresetTab(props: { projectId: string; profile: ProfileInfo; baseRevisio
     }
   }
 
+  // Modelo salvo: reenvia os campos congelados como plano animate_text com o atalho de um clique.
+  async function animateTemplate(preset: Overview["customPresets"][number]) {
+    if (!config) {
+      setEditing(true);
+      setReason(t.configureFirst);
+      return;
+    }
+    setBusy(`custom:${preset.key}`);
+    try {
+      for (const direction of directions) {
+        await props.run(
+          {
+            operation: "animate_text",
+            providerProfileId: profile.id,
+            baseRevisionId: props.baseRevisionId,
+            direction,
+            actionText: preset.actionText,
+            durationsMs: preset.durationsMs,
+            playback: preset.playback,
+            costCeiling: config.ceilingAmount !== null ? { amount: config.ceilingAmount, unit: config.ceilingUnit } : null,
+          },
+          { oneClick: true, allowUnknownCost: config.allowUnknown },
+        );
+      }
+    } catch (err) {
+      if (err instanceof ApiError && err.details?.needsConfiguration) {
+        setEditing(true);
+        setReason(err.message);
+      }
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  async function deleteTemplate(preset: Overview["customPresets"][number]) {
+    if (!window.confirm(t.deleteTemplateConfirm(preset.label))) return;
+    try {
+      await apiFetch(`/projects/${projectId}/animation/presets/${preset.key}`, { method: "DELETE" });
+      setMessage(t.deletedTemplate(preset.label));
+      props.onChanged();
+    } catch (err) {
+      setMessage(errorText(err));
+    }
+  }
+
   return (
     <section>
       <h2>{t.heading}</h2>
@@ -344,6 +390,7 @@ function PresetTab(props: { projectId: string; profile: ProfileInfo; baseRevisio
         </button>
       </p>
       {editing && <PresetConfigForm initial={config} profile={profile} direction={props.direction} hasView={props.hasView} reason={reason} onSave={saveConfig} />}
+      {message && <p className="small">{message}</p>}
       <div className="anim-presets">
         {BUILTIN_PRESETS.map((p) => (
           <article key={p.key} className="anim-preset">
@@ -360,6 +407,27 @@ function PresetTab(props: { projectId: string; profile: ProfileInfo; baseRevisio
             <button type="button" disabled={busy !== null || directions.some((d) => !props.hasView(d))} onClick={() => animate(p.key)}>
               {busy === p.key ? m.shared.sending : t.animate}
             </button>
+          </article>
+        ))}
+        {props.customPresets.map((p) => (
+          <article key={`custom:${p.key}`} className="anim-preset">
+            <h3>
+              {p.label} <span className="muted small">v{p.version}</span>
+            </h3>
+            <p className="small">
+              {m.shared.frames(p.durationsMs.length)} · {p.durationsMs.join("/")} ms · {p.playback === "loop" ? m.shared.playback.loop : p.playback === "once" ? m.shared.playback.once : m.shared.playback.ping_pong}
+            </p>
+            <p className="small muted">
+              {t.templateCard} · {p.actionText}
+            </p>
+            <div className="row">
+              <button type="button" disabled={busy !== null || directions.some((d) => !props.hasView(d))} onClick={() => animateTemplate(p)}>
+                {busy === `custom:${p.key}` ? m.shared.sending : t.animate}
+              </button>
+              <button type="button" className="secondary" disabled={busy !== null} onClick={() => deleteTemplate(p)}>
+                {t.deleteTemplate}
+              </button>
+            </div>
           </article>
         ))}
       </div>
@@ -414,7 +482,7 @@ function PresetConfigForm(props: { initial: PresetConfig | null; profile: Profil
 // Texto livre
 // ---------------------------------------------------------------------------
 
-function TextTab(props: { projectId: string; profile: ProfileInfo; baseRevisionId: string; direction: Direction; run: (plan: Record<string, unknown>) => Promise<RunResult | null> }) {
+function TextTab(props: { projectId: string; profile: ProfileInfo; baseRevisionId: string; direction: Direction; run: (plan: Record<string, unknown>) => Promise<RunResult | null>; onChanged: () => void }) {
   const m = useMessages(animationMessages);
   const t = m.studio.text;
   const [text, setText] = useState("");
@@ -423,6 +491,9 @@ function TextTab(props: { projectId: string; profile: ProfileInfo; baseRevisionI
   const [playback, setPlayback] = useState<ClipPayload["playback"]>("loop");
   const [preview, setPreview] = useState<PlanPreview | null>(null);
   const [message, setMessage] = useState<string | null>(null);
+  const [saved, setSaved] = useState<string | null>(null);
+  const [templateName, setTemplateName] = useState("");
+  const [savingTemplate, setSavingTemplate] = useState(false);
   const plan = { operation: "animate_text", providerProfileId: props.profile.id, baseRevisionId: props.baseRevisionId, direction: props.direction, actionText: text, durationsMs: Array(frames).fill(ms), playback };
 
   async function loadPreview() {
@@ -432,6 +503,25 @@ function TextTab(props: { projectId: string; profile: ProfileInfo; baseRevisionI
     } catch (err) {
       setPreview(null);
       setMessage(errorText(err));
+    }
+  }
+
+  // Salva o texto atual (com quadros, tempos e repetição) como versão nova do modelo; conteúdo idêntico devolve a versão existente.
+  async function saveTemplate() {
+    setMessage(null);
+    setSavingTemplate(true);
+    try {
+      const res = await apiFetch<{ preset: { label: string }; created: boolean }>(`/projects/${props.projectId}/animation/presets`, {
+        method: "POST",
+        json: { label: templateName.trim(), actionText: text.trim(), durationsMs: Array(frames).fill(ms), playback },
+      });
+      setSaved(t.savedTemplate(res.preset.label));
+      props.onChanged();
+    } catch (err) {
+      setSaved(null);
+      setMessage(errorText(err));
+    } finally {
+      setSavingTemplate(false);
     }
   }
 
@@ -466,7 +556,17 @@ function TextTab(props: { projectId: string; profile: ProfileInfo; baseRevisionI
           {m.shared.generate}
         </button>
       </div>
+      <div className="row">
+        <label>
+          {t.templateName}
+          <input value={templateName} maxLength={60} onChange={(e) => setTemplateName(e.target.value)} placeholder={t.templateNamePlaceholder} />
+        </label>
+        <button type="button" className="secondary" disabled={!text.trim() || !templateName.trim() || savingTemplate} onClick={saveTemplate}>
+          {savingTemplate ? m.shared.sending : t.saveTemplate}
+        </button>
+      </div>
       <p className="small muted">{t.note}</p>
+      {saved && <p className="small">{saved}</p>}
       {message && <p className="small error">{message}</p>}
       {preview && <PlanBox preview={preview} />}
     </section>

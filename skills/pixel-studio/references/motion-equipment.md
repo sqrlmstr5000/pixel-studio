@@ -6,8 +6,11 @@ Paths below are relative to `/api/v1`. IDs are project-local references unless n
 
 | Method | Path | Purpose |
 | --- | --- | --- |
-| GET | /projects/{projectId}/animation | Bases, clips, motions, presets, states, profile routes, and recent jobs |
+| GET | /projects/{projectId}/animation | Bases, clips, motions, presets, custom templates, states, profile routes, and recent jobs |
 | POST | /projects/{projectId}/animation/motion | Save a candidate motion revision |
+| GET | /projects/{projectId}/animation/presets | List saved free-text templates (latest active version per key) |
+| POST | /projects/{projectId}/animation/presets | Save the current free-text motion as a new template version |
+| DELETE | /projects/{projectId}/animation/presets/{key} | Archive a saved template (soft delete; existing clips and jobs remain) |
 | POST | /projects/{projectId}/animation/objects | Create a candidate object base from a PNG |
 | POST | /projects/{projectId}/animation/states | Keep selected views and record rejected views as gaps |
 | POST | /projects/{projectId}/animation/views | Pick views across revisions of a base |
@@ -54,6 +57,7 @@ Paths below are relative to `/api/v1`. IDs are project-local references unless n
 4. `POST $P/animation/run` takes `{plan: <same operation input>, oneClick?: false, allowUnknownCost?: false, variation?: 0}`. The flags are booleans with the shown defaults. Do **not** put the returned frozen plan in this wrapper: it takes the original operation input and rebuilds the plan. `oneClick: true` requires a known/bounded estimate within a matching ceiling or explicit acceptance of unknown cost; obtain approval for the cost before running regardless of mode. Response is 202 with `Location` pointing to the project job; body adds `job`, `created`, `targetAssetId`, `idempotencyKey` to the preview fields. The key is `animation:<plan digest>:<variation>`; an identical rebuilt plan and counter return the same job with `created: false`, no new charge. Increment the integer counter (0–999) only for a deliberate new variation. If inputs or project/provider state change, the rebuilt digest may change.
 5. Poll the returned job URL, then inspect the target asset's candidate revision and technical report; a 202 is not a published clip. The main character animation pipeline publishes a `ClipPayload` with stable frame IDs, ordered frames, `durationMs`, playback, layers and file references, with individual `frame-<frameId>` files and a `strip` file on the reference-sheet route. Keep the revision's metadata with the images rather than treating a raw provider output as final. Inspect the pixels and approve the candidate. For equipped flattened sheets use `equipment/compose` or loadout `flatten` below.
 6. `POST $P/animation/retime` takes `{clipRevisionId, durationsMs, playback?}` using the approved input clip and one duration per existing frame, in order (1–256 entries). Returns `{revision, unchanged}`: 200 if timing and playback already match, otherwise 201 with a candidate preserving frame IDs and blobs. Approve it; use equipment rebind to carry over matching coverage for the new revision.
+7. Saved free-text templates (custom one-click presets): `GET $P/animation/presets` lists the latest active version per key; `GET $P/animation` returns them as `customPresets` with `key`, `version`, `label`, `actionText`, `durationsMs`, `playback`, `versions` and `createdAt`. `POST $P/animation/presets` takes `{label (1–60 chars, unique against builtin preset keys), actionText (1–1000 chars), durationsMs (1–16), playback}` and returns `{preset, created}` — 201 for a new version, 200 when identical content returns the existing (and reactivates an archived) version; `key` is derived from the label. `DELETE $P/animation/presets/{key}` archives without touching existing clips or jobs. To run a template, submit an `animate_text` plan built from its frozen fields through `POST $P/animation/run` with `oneClick: true` and the same ceiling rules as any one-click run; earlier versions keep regenerating from their own frozen fields.
 
 Example preview and deliberate submit using a configured provider profile:
 

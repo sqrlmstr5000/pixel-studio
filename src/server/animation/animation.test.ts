@@ -606,4 +606,35 @@ describe("modelos personalizados de um clique (texto livre salvo como preset)", 
     expect(again.created).toBe(false);
     expect(again.job.id).toBe(run.job.id);
   });
+
+  it("excluir o clipe e clicar de novo no modelo gera clipe novo em asset recriado", async () => {
+    const { project, base } = await setup();
+    const { preset } = saveCustomPreset(studio, project.id, { label: "Pulo", actionText: "pula reto no lugar", durationsMs: [100, 100], playback: "loop" });
+    const plan = { ...customPresetPlanInput(preset, { providerProfileId: "simulated", baseRevisionId: base.id, direction: "S" }), costCeiling: ceiling };
+    const first = runAnimation(studio, project.id, { plan, oneClick: true });
+    await runAll();
+    expect(studio.queue.get(first.job.id)!.state).toBe("succeeded");
+    const firstAsset = getAsset(studio.db, project.id, first.targetAssetId);
+    expect(listRevisions(studio.db, project.id, firstAsset.id)).toHaveLength(1);
+
+    // Artista exclui o clipe (arquiva o asset) e clica de novo no mesmo modelo.
+    archiveAsset(studio.db, studio.clock, project.id, firstAsset.id);
+    const second = runAnimation(studio, project.id, { plan, oneClick: true });
+    // Sem o alvo na chave, isto devolvia conflito de idempotência e um asset vazio na biblioteca.
+    expect(second.created).toBe(true);
+    expect(second.targetAssetId).not.toBe(firstAsset.id);
+    expect(second.job.id).not.toBe(first.job.id);
+    await runAll();
+    expect(studio.queue.get(second.job.id)!.state).toBe("succeeded");
+    const secondAsset = getAsset(studio.db, project.id, second.targetAssetId);
+    expect(secondAsset.name).toBe(firstAsset.name);
+    expect(listRevisions(studio.db, project.id, secondAsset.id)).toHaveLength(1);
+    expect(animationOverview(studio, project.id).clips.find((c) => c.asset.id === secondAsset.id)!.revisions).toHaveLength(1);
+
+    // Duplo clique no mesmo alvo continua devolvendo o mesmo job (uma cobrança).
+    const repeat = runAnimation(studio, project.id, { plan, oneClick: true });
+    expect(repeat.created).toBe(false);
+    expect(repeat.job.id).toBe(second.job.id);
+    expect(studio.simulatedStore.read().charged).toBe(2);
+  });
 });

@@ -647,6 +647,18 @@ function AssetsPanel({
 
   const [message, setMessage] = useState<string | null>(null);
 
+  async function removeAsset(asset: AssetView) {
+    if (!window.confirm(m.deleteConfirm(asset.name))) return;
+    setMessage(null);
+    try {
+      await apiFetch(`/projects/${projectId}/assets/${asset.id}`, { method: "DELETE" });
+      setMessage(m.deleted(asset.name));
+      onChange();
+    } catch (err) {
+      setMessage(err instanceof ApiError && err.status === 409 ? m.staleConflict : String(err instanceof Error ? err.message : err));
+    }
+  }
+
   async function review(asset: AssetView, revision: RevisionView, decision: "approve" | "reject" | "promote") {
     setMessage(null);
     const reason = decision === "reject" ? window.prompt(c.rejectReasonPrompt) : null;
@@ -722,6 +734,9 @@ function AssetsPanel({
             <span className="muted small">
               {asset.family}/{asset.kind} · {m.revisions(revisions.length)}
             </span>
+            <a href="#" onClick={(e) => (e.preventDefault(), removeAsset(asset))}>
+              {m.delete}
+            </a>
           </div>
           <div className="revisions">
             {revisions.map((rev) => {

@@ -146,11 +146,39 @@ test("save a free-text motion as a One click template and run it from the preset
   await templateCard.getByRole("button", { name: "Animate", exact: true }).click();
   await expect(main.getByText(/Job \S+ queued ·/)).toBeVisible({ timeout: 30_000 });
 
+  // O job concluído publica o clipe: ele aparece na aba de clipes e na biblioteca da animação.
+  await main.getByRole("button", { name: "Clips and review", exact: true }).click();
+  await expect(main.getByRole("button", { name: /Trail scout · jumps_straight_up_and_lands_crouching · S r1/ })).toBeVisible({ timeout: 60_000 });
+  await main.getByRole("button", { name: "Library", exact: true }).click();
+  await expect(main.getByRole("combobox", { name: "Asset" })).toContainText("Trail scout · jumps_straight_up_and_lands_crouching · S");
+
+  await main.getByRole("button", { name: "One click", exact: true }).click();
   // Deleting the template is explicit: confirm, and it leaves the grid.
   await page.on("dialog", (dialog) => dialog.accept());
   await templateCard.getByRole("button", { name: "Delete template", exact: true }).click();
   await expect(main.getByText('Template "Jump in place" deleted.', { exact: true })).toBeVisible();
   await expect(templateCard).toHaveCount(0);
+});
+
+test("delete an empty library item left behind by a failed run", async ({ page }) => {
+  await page.goto("/");
+  const projectId = await createProject(page, `Cleanup workshop ${randomUUID()}`);
+  const name = "Wandering wizard · frame_1_f01_wind_up_torso_coiled_back_we";
+  const created = await page.request.post(`/api/v1/projects/${projectId}/assets`, { data: { family: "item", kind: "consumable", name } });
+  expect(created.ok()).toBe(true);
+
+  const main = page.getByRole("main");
+  await page.getByRole("navigation", { name: "Project workspace" }).getByRole("link", { name: "Library", exact: true }).click();
+  const row = main.locator("div.row", { hasText: name });
+  await expect(row).toBeVisible();
+  await expect(row).toContainText("0 revisions");
+
+  // Deleting works even with no revisions: confirm, and the item leaves the library.
+  await page.on("dialog", (dialog) => dialog.accept());
+  await row.getByRole("link", { name: "Delete", exact: true }).click();
+  await expect(main.getByText(`Asset "${name}" deleted.`, { exact: true })).toBeVisible();
+  await expect(main.getByText(name, { exact: true })).toHaveCount(0);
+  await expect(row).toHaveCount(0);
 });
 
 test("onboard from a template, safely revise its plan and check localized readiness on mobile", async ({ page }) => {

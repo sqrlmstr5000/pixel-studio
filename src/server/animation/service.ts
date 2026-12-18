@@ -58,9 +58,10 @@ import {
  * Casos de uso do cartão S1 chamados pelas rotas `/animation`.
  *
  * - `runAnimation`: monta o plano congelado e enfileira o job numa só ação.
- *   A chave de idempotência sai do digest do plano: duplo clique (ou o mesmo
- *   pedido repetido) devolve o mesmo job e não cobra de novo. "Nova variação"
- *   é outra ação, com contador explícito.
+ *   A chave de idempotência sai do digest do plano e do asset alvo: duplo
+ *   clique (mesmo plano, mesmo alvo) devolve o mesmo job e não cobra de novo;
+ *   um alvo recriado (clipe excluído e gerado de novo) é outro pedido, com job
+ *   próprio. "Nova variação" é outra ação, com contador explícito.
  * - `retimeClipRevision`: muda só `durationMs` e publica revisão nova sem
  *   chamar provedor nem gerar pixels.
  * - `saveMotion` e `composeBaseViews`: autoria local, zero chamadas pagas.
@@ -163,7 +164,9 @@ export function runAnimation(studio: Studio, projectId: string, raw: RunAnimatio
   } else {
     target = temporalTarget(studio, projectId, planned.plan);
   }
-  const key = `animation:${planned.digest}:${input.variation}`;
+  // O alvo faz parte do pedido (o digest do request inclui targetAssetId), então a chave
+  // precisa incluí-lo: recriar o alvo (ex.: clipe excluído) nunca colide com o job antigo.
+  const key = `animation:${planned.digest}:${target.id}:${input.variation}`;
   const { job, created } = submitJob(studio, projectId, { kind: "generation", request: { plan: planned.plan, planDigest: planned.digest, targetAssetId: target.id } }, key);
   return { job, created, targetAssetId: target.id, idempotencyKey: key, ...planned };
 }
@@ -209,10 +212,11 @@ export function regenerateClip(studio: Studio, projectId: string, raw: z.input<t
   }
   const prefix = `animation:${request.planDigest}:`;
   const rows = studio.db.all<{ idempotency_key: string }>("SELECT idempotency_key FROM jobs WHERE project_id = :p AND idempotency_key LIKE :pat", { p: projectId, pat: `${prefix}%` });
-  // Chaves são `animation:<digest>:<variação>`; sufixo não numérico (dado antigo) não conta para o contador.
+  // Chaves são `animation:<digest>:<variação>` (regerar) ou `animation:<digest>:<asset>:<variação>`
+  // (pedido original); o contador lê o último segmento e ignora sufixos não numéricos (dado antigo).
   const next =
     rows.reduce((max, r) => {
-      const suffix = r.idempotency_key.slice(prefix.length);
+      const suffix = r.idempotency_key.slice(prefix.length).split(":").pop() ?? "";
       return /^\d+$/.test(suffix) ? Math.max(max, Number(suffix)) : max;
     }, -1) + 1;
   if (next > 999) {

@@ -458,6 +458,19 @@ describe("Studio route integration", { timeout: 30_000 }, () => {
     expect(await json(regen(revisionId), 404)).toMatchObject({ code: "not_found" });
   });
 
+  it("archives an asset that never got a revision, so failed runs can be removed from the library", async () => {
+    const { projectId } = await createProject("Empty asset workshop");
+    const { assetId } = await createItem(projectId, "Wandering wizard · frame_1_f01_wind_up_torso_coiled_back_we");
+    expect((await json<{ assets: AssetView[] }>(call(assetsRoute.GET, { projectId }))).assets.map((a) => a.id)).toContain(assetId);
+
+    // Excluir sem revisões: arquiva e some das listas; repetir é idempotente.
+    const deleted = await json<{ asset: AssetView }>(call(assetRoute.DELETE, { projectId, assetId }, { method: "DELETE" }));
+    expect(deleted.asset.archivedAt).not.toBeNull();
+    expect(await json<{ asset: AssetView }>(call(assetRoute.DELETE, { projectId, assetId }, { method: "DELETE" }))).toMatchObject({ asset: { archivedAt: deleted.asset.archivedAt } });
+    expect((await json<{ assets: AssetView[] }>(call(assetsRoute.GET, { projectId }))).assets.map((a) => a.id)).not.toContain(assetId);
+    expect(await json<{ asset: AssetView; revisions: RevisionView[] }>(call(assetRoute.GET, { projectId, assetId }))).toMatchObject({ asset: { archivedAt: deleted.asset.archivedAt }, revisions: [] });
+  });
+
   it("saves free-text templates, lists them in the overview and runs one as a one-click submission", async () => {
     const { projectId, revisionMap } = await seedClareira("Template workshop");
     const baseRevisionId = revisionMap["warrior-base-v1"]!;

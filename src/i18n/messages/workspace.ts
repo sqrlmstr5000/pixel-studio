@@ -181,6 +181,10 @@ export const workspaceMessages = defineMessages({
       removeBackground: "Remover fundo",
       projectPalette: "Paleta do projeto",
       cornerTransparent: "O canto já é transparente: não há fundo uniforme para remover.",
+      delete: "Excluir",
+      deleteConfirm: (name: string) =>
+        `Excluir "${name}"? O asset sai da biblioteca e da exportação; pacotes já exportados continuam resolvendo.`,
+      deleted: (name: string) => `Asset "${name}" excluído.`,
       staleConflict: "Outra aba alterou a revisão ativa deste asset. A tela foi atualizada; confira antes de decidir de novo.",
     },
     export: {
@@ -427,6 +431,10 @@ export const workspaceMessages = defineMessages({
       removeBackground: "Remove background",
       projectPalette: "Project palette",
       cornerTransparent: "The corner is already transparent: there is no uniform background to remove.",
+      delete: "Delete",
+      deleteConfirm: (name: string) =>
+        `Delete "${name}"? The asset leaves the library and exports; already exported packages keep resolving.`,
+      deleted: (name: string) => `Asset "${name}" deleted.`,
       staleConflict: "Another tab changed this asset's active revision. The screen was refreshed; check it before deciding again.",
     },
     export: {

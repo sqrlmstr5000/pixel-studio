@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { CostAmount, Direction, DurationMs, Playback, Slug } from "@/contracts";
+import { CostAmount, Direction, DurationMs, Playback } from "@/contracts";
 import { tx } from "@/i18n/locales";
 import { findPreset } from "@/domain/animation/presets";
 import { getProject } from "../catalog/catalog";
@@ -59,20 +59,14 @@ interface CustomPresetRow {
 
 const StoredDurations = z.array(DurationMs).min(1).max(16);
 
-/** Lê a linha gravada; corrupção manual responde como interno, não como dado novo. */
+/** Lê a linha gravada; corrupção manual do JSON gravado responde como interno, não como dado novo. */
 function parseRow(row: CustomPresetRow): Omit<CustomPresetView, "versions"> {
-  let durations: unknown = null;
-  try {
-    durations = JSON.parse(row.durations_json);
-  } catch {
-    /* tratado abaixo */
-  }
-  const durationsMs = StoredDurations.safeParse(durations);
-  const playback = Playback.safeParse(row.playback);
-  if (!durationsMs.success || !playback.success) {
+  const durationsMs = StoredDurations.safeParse(JSON.parse(row.durations_json));
+  if (!durationsMs.success) {
     throw new DomainFailure("internal", tx("Modelo gravado ilegível; regrave o modelo", "Stored template is unreadable; save the template again"));
   }
-  return { key: row.key, version: row.version, label: row.label, actionText: row.action_text, durationsMs: durationsMs.data, playback: playback.data, createdAt: row.created_at };
+  // `playback` tem CHECK na tabela; durations_json só garante JSON válido, por isso valida o schema.
+  return { key: row.key, version: row.version, label: row.label, actionText: row.action_text, durationsMs: durationsMs.data, playback: Playback.parse(row.playback), createdAt: row.created_at };
 }
 
 function versionsCount(db: Db, projectId: string, key: string): number {
@@ -87,12 +81,10 @@ function sameContent(row: CustomPresetRow, input: z.infer<typeof SaveCustomPrese
 export function saveCustomPreset(studio: Studio, projectId: string, raw: z.input<typeof SaveCustomPresetInput>): { preset: CustomPresetView; created: boolean } {
   const input = SaveCustomPresetInput.parse(raw);
   getProject(studio.db, projectId);
+  // slugify já produz Slug (minúsculas, começa alfanumérico, até 64): aqui só colisão com embutidos.
   const key = slugify(input.label);
   if (findPreset(key)) {
     throw new DomainFailure("validation_failed", tx(`"${input.label}" já é um preset embutido de um clique; escolha outro nome`, `"${input.label}" is already a builtin one-click preset; pick another name`), { key });
-  }
-  if (!Slug.safeParse(key).success) {
-    throw new DomainFailure("validation_failed", tx(`O nome não gera uma chave válida (${key}); use letras, dígitos e _.-`, `The name does not produce a valid key (${key}); use letters, digits and _.-`), { key });
   }
   return studio.db.transaction(() => {
     const latest = studio.db.get<CustomPresetRow>("SELECT * FROM custom_presets WHERE project_id = :p AND key = :key ORDER BY version DESC LIMIT 1", { p: projectId, key });

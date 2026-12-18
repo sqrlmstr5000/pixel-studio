@@ -532,6 +532,8 @@ describe("modelos personalizados de um clique (texto livre salvo como preset)", 
     const { preset } = saveCustomPreset(studio, project.id, { label: "Giro", actionText: "gira no lugar", durationsMs: [90, 90, 90], playback: "loop" });
     expect(listCustomPresets(studio, project.id).map((p) => p.key)).toEqual(["giro"]);
     expect(archiveCustomPreset(studio, project.id, preset.key)).toMatchObject({ archived: true });
+    // Arquivar de novo é idempotente; chave que nunca existiu responde como inexistente.
+    expect(archiveCustomPreset(studio, project.id, preset.key)).toMatchObject({ archived: true });
     expect(listCustomPresets(studio, project.id)).toEqual([]);
     expect(animationOverview(studio, project.id).customPresets).toEqual([]);
 
@@ -556,6 +558,13 @@ describe("modelos personalizados de um clique (texto livre salvo como preset)", 
     expect(() => saveCustomPreset(studio, project.id, { label: "Pulo", actionText: "pula", durationsMs: Array(17).fill(100), playback: "loop" })).toThrow();
     expect(() => saveCustomPreset(studio, project.id, { label: "Pulo", actionText: "pula", durationsMs: [0], playback: "loop" })).toThrow();
     expect(() => saveCustomPreset(studio, project.id, { label: "Pulo", actionText: "pula", durationsMs: [100], playback: "sempre" as "loop" })).toThrow();
+  });
+
+  it("linha gravada corrompida na mão responde como interno, não como modelo novo", async () => {
+    const { project } = await setup();
+    const { preset } = saveCustomPreset(studio, project.id, { label: "Pulo", actionText: "pula", durationsMs: [100], playback: "loop" });
+    studio.db.run("UPDATE custom_presets SET durations_json = '[null]' WHERE id = (SELECT id FROM custom_presets WHERE project_id = :p AND key = :key)", { p: project.id, key: preset.key });
+    expect(() => listCustomPresets(studio, project.id)).toThrow(/ilegível|unreadable/);
   });
 
   it("um clique de modelo: sem teto bloqueia antes de enfileirar; com teto, pedido igual devolve o mesmo job", async () => {

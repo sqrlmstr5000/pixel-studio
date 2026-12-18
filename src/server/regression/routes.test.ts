@@ -479,9 +479,10 @@ describe("Studio route integration", { timeout: 30_000 }, () => {
     expect(await json(post({ label: "Walk", actionText: "walks in place", durationsMs: [120], playback: "loop" }), 422)).toMatchObject({ code: "validation_failed" });
     expect(await json(post({ label: "Gap", actionText: "g", durationsMs: [], playback: "loop" }), 422)).toMatchObject({ code: "validation_failed" });
 
-    // A visão da página traz o modelo salvo.
+    // A visão da página traz o modelo salvo; a listagem dedicada devolve o mesmo.
     const overview = await json<{ customPresets: { key: string; version: number; actionText: string }[] }>(call(animationRoute.GET, { projectId }));
     expect(overview.customPresets).toMatchObject([{ key: "jump_in_place", version: 1, actionText: fields.actionText }]);
+    expect(await json<{ key: string; version: number }[]>(call(presetsRoute.GET, { projectId }))).toMatchObject([{ key: "jump_in_place", version: 1 }]);
 
     // Um clique com os campos congelados do modelo: teto conhecido dentro do teto, mesmo digest.
     const run = await json<JobSubmission>(
